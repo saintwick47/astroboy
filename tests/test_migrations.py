@@ -7,8 +7,8 @@ from unittest import mock
 
 from redosint import crypto, db
 
-# Esquema tal como lo dejaba el baseline pre-refactor (sin id en probes,
-# sin columnas de evidencia). Sirve para probar la migracion sobre datos viejos.
+LATEST = db.MIGRATIONS[-1][0]
+
 OLD_SCHEMA = """
 CREATE TABLE runs(id INTEGER PRIMARY KEY, started TEXT, ended TEXT, mode TEXT, iface TEXT, meta TEXT);
 CREATE TABLE bssid(id INTEGER PRIMARY KEY, bssid TEXT UNIQUE, ssid TEXT, hidden INT DEFAULT 0,
@@ -36,7 +36,7 @@ class TestMigrations(unittest.TestCase):
     def test_base_nueva(self):
         p = self._path()
         c = db.conn(p)
-        self.assertEqual(db.schema_version(c), 5)
+        self.assertEqual(db.schema_version(c), LATEST)
         for t in ("runs", "bssid", "clients", "probes", "hosts", "services",
                   "creds", "eap", "osint", "findings"):
             self.assertIn(t, [r[0] for r in c.execute(
@@ -51,10 +51,13 @@ class TestMigrations(unittest.TestCase):
             self.assertIn(col, db.columns(c, "wifi_cred"))
         self.assertIn("id", db.columns(c, "probes"))
         self.assertIn("hits", db.columns(c, "probes"))
+        for col in ("role", "role_src", "model", "vendor", "http_title", "ports"):
+            self.assertIn(col, db.columns(c, "hosts"))
 
     def test_migra_base_vieja(self):
         p = self._path()
         raw = sqlite3.connect(p)
+        self.addCleanup(raw.close)
         raw.executescript(OLD_SCHEMA)
         raw.execute("INSERT INTO probes(mac,ssid,ts) VALUES('aa:bb:cc:dd:ee:ff','Coop','2026-01-01T00:00:00')")
         raw.execute("INSERT INTO creds(source,proto,host,username,password,ts,confidence) "
@@ -68,8 +71,7 @@ class TestMigrations(unittest.TestCase):
         raw.close()
 
         c = db.conn(p)
-        self.assertEqual(db.schema_version(c), 5)
-        # dedupe: dos filas identicas -> una, hits=2, primera/ultima vez
+        self.assertEqual(db.schema_version(c), LATEST)
         row = c.execute("SELECT COUNT(*) n, MAX(hits) h, MIN(first_ts) f, MAX(last_ts) l FROM creds").fetchone()
         self.assertEqual(row["n"], 1)
         self.assertEqual(row["h"], 2)
@@ -78,7 +80,6 @@ class TestMigrations(unittest.TestCase):
         self.assertIsNotNone(c.execute("SELECT fp FROM creds").fetchone()[0])
         self.assertIn("id", db.columns(c, "probes"))
         self.assertEqual(c.execute("SELECT COUNT(*) FROM probes").fetchone()[0], 1)
-
 
     def test_smb_identidad_estable(self):
         from scapy.layers.ntlm import NTLM_AUTHENTICATE
@@ -102,26 +103,24 @@ class TestMigrations(unittest.TestCase):
             raw.execute("INSERT INTO creds(source,proto,host,hash_type,hashval,ts,confidence) "
                         "VALUES('wire','smb','10.0.0.5','ntlmssp',?,?,80)",
                         (crypto.enc(type3(user)), stamp))
-        # fila que no se puede descifrar con la clave actual
         raw.execute("INSERT INTO creds(source,proto,host,username,password,ts,confidence) "
                     "VALUES('wire','ftp','10.0.0.9','basura','basura','2026-01-01T00:00:00',50)")
         raw.commit()
         raw.close()
 
         c = db.conn(p)
-        self.assertEqual(db.schema_version(c), 5)
+        self.assertEqual(db.schema_version(c), LATEST)
         rows = c.execute("SELECT * FROM creds WHERE proto='smb' ORDER BY id").fetchall()
-        self.assertEqual(len(rows), 2)                      # juan (colapsado) + pedro
+        self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["hits"], 2)
         self.assertEqual(crypto.dec(rows[0]["nt_user"]), "juan")
         self.assertEqual(crypto.dec(rows[1]["nt_user"]), "pedro")
         self.assertIsNotNone(rows[0]["fp"])
         self.assertIsNotNone(rows[0]["key_id"])
-        self.assertIsNone(rows[0]["challenge"])             # no habia Type 2 guardado
+        self.assertIsNone(rows[0]["challenge"])
         ftp = c.execute("SELECT fp, key_id FROM creds WHERE proto='ftp'").fetchone()
         self.assertIsNone(ftp["fp"])
         self.assertIsNone(ftp["key_id"])
-
 
     def test_smb_clave_ajena_no_fusiona(self):
         p = self._path()
@@ -148,13 +147,13 @@ class TestMigrations(unittest.TestCase):
         db._migrate_1(raw)
         raw.execute("PRAGMA user_version=1")
         raw.commit()
-        # esquema v2 aplicado, pero version vieja (crash antes del bump)
         db._migrate_2(raw)
         raw.execute("PRAGMA user_version=1")
         raw.commit()
-        self.assertEqual(db.migrate(raw), 5)
+        self.assertEqual(db.migrate(raw), LATEST)
         self.assertIn("first_ts", db.columns(raw, "probes"))
         self.assertIn("hits", db.columns(raw, "probes"))
+        raw.close()
 
     def test_concurrente(self):
         p = self._path()
@@ -188,11 +187,13 @@ class TestMigrations(unittest.TestCase):
             t.join()
         self.assertEqual(errors, [])
         c = sqlite3.connect(p)
-        self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 5)
+        self.addCleanup(c.close)
+        self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], LATEST)
 
     def test_rollback_atomico(self):
         p = self._path()
         c = sqlite3.connect(p)
+        self.addCleanup(c.close)
         c.row_factory = sqlite3.Row
 
         def boom(cc):
@@ -210,11 +211,11 @@ class TestMigrations(unittest.TestCase):
     def test_idempotente(self):
         p = self._path()
         c = db.conn(p)
-        self.assertEqual(db.schema_version(c), 5)
+        self.assertEqual(db.schema_version(c), LATEST)
         db.close(p)
         c = db.conn(p)
-        self.assertEqual(db.schema_version(c), 5)
-        self.assertEqual(db.migrate(c), 5)
+        self.assertEqual(db.schema_version(c), LATEST)
+        self.assertEqual(db.migrate(c), LATEST)
 
 
 if __name__ == "__main__":

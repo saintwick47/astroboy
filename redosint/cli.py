@@ -75,6 +75,23 @@ def build_parser():
     s.add_argument("--out", default=None)
     s.add_argument("--show-secrets", action="store_true")
 
+    s = sub.add_parser("hosts", help="lista los nodos ya recolectados")
+    s.add_argument("--db")
+    s.add_argument("--role", action="append", default=[],
+                   help="filtra por rol: gateway, cpe, nas, printer, iot, host (repetible)")
+    s.add_argument("--json", action="store_true")
+
+    s = sub.add_parser("creds-list", help="lista las credenciales capturadas")
+    s.add_argument("--db")
+    s.add_argument("--host")
+    s.add_argument("--show-secrets", action="store_true")
+
+    s = sub.add_parser("cpe", help="audita el panel del modem (activo, emite)")
+    s.add_argument("--db")
+    s.add_argument("--host")
+    s.add_argument("--profile", choices=("ghost", "shadow", "operator"), default=None)
+    s.add_argument("--no-defaults", action="store_true")
+
     s = sub.add_parser("replay")
     s.add_argument("--pcap", required=True)
     s.add_argument("--ssid", default=None)
@@ -91,6 +108,8 @@ def build_parser():
     s.add_argument("--run", type=int, default=0)
     s.add_argument("--hashcat", default=None)
     s.add_argument("--potfile", default=None)
+    s.add_argument("--wordlist", default=None,
+                   help="diccionario; por defecto data/wordlist.txt si existe")
 
     s = sub.add_parser("status")
     s.add_argument("--db")
@@ -110,6 +129,10 @@ def build_parser():
                    default="auto")
     s.add_argument("--profile", choices=("ghost", "shadow", "operator"), default=None)
     s.add_argument("--seconds", type=int, default=900)
+    s.add_argument("--interval", type=int, default=10,
+                   help="segundos entre volcados parciales")
+    s.add_argument("--role", action="append", default=[],
+                   help="filtra por rol (repetible)")
     s.add_argument("--match", action="append", default=[],
                    help="regex sobre MAC/IP/hostname/SSID/dominio/vendor (repetible)")
     s.add_argument("--provider", action="append", default=[],
@@ -349,6 +372,18 @@ def _main(argv=None):
               f"{'' if crypto.key_exists() else ' (se creara al primer uso)'}")
         return
 
+    if a.cmd == "hosts":
+        from . import sweep
+        return sweep.hosts_view(cfg, roles=a.role, as_json=a.json)
+
+    if a.cmd == "creds-list":
+        from . import sweep
+        return sweep.creds_view(cfg, show_secrets=a.show_secrets, host=a.host)
+
+    if a.cmd == "cpe":
+        from .modules import cpe
+        return cpe.run(cfg, host=a.host, try_defaults=not a.no_defaults)
+
     if a.cmd == "replay":
         from . import replay
         return replay.run(cfg, a.pcap, a.ssid)
@@ -368,7 +403,8 @@ def _main(argv=None):
     if a.cmd == "crack":
         from .modules import hashcat_export
         return hashcat_export.crack(cfg, run_id=a.run or None,
-                                    hashcat=a.hashcat, potfile=a.potfile)
+                                    hashcat=a.hashcat, potfile=a.potfile,
+                                    wordlist=a.wordlist)
 
     if a.cmd == "sweep":
         from . import sweep
@@ -387,7 +423,8 @@ def _main(argv=None):
                 print("[ghost] aviso: iface wire == wifi-iface; el LAN puede quedar ciego en air")
         return sweep.run(cfg, seconds=a.seconds, matches=a.match,
                          providers=a.provider, as_json=a.json,
-                         wifi_iface=a.wifi_iface)
+                         wifi_iface=a.wifi_iface, roles=a.role,
+                         interval=max(2, a.interval))
 
     if a.cmd == "sector":
         from .modules import sector

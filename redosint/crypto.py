@@ -1,10 +1,10 @@
 import hashlib
 import hmac
 import os
-import stat
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from . import ownership
 from .config import DATA, KEYFILE
 from .util import harden_dir
 
@@ -19,7 +19,6 @@ def _load():
         return _f
     harden_dir(DATA)
     if not os.path.exists(KEYFILE):
-        # Creacion atomica y 0600 desde el primer byte.
         try:
             fd = os.open(KEYFILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
@@ -27,6 +26,9 @@ def _load():
         else:
             with os.fdopen(fd, "wb") as fh:
                 fh.write(Fernet.generate_key())
+            ownership.give_back(KEYFILE)
+    ownership.give_back(KEYFILE)
+    ownership.give_back(DATA)
     with open(KEYFILE, "rb") as fh:
         _raw = fh.read()
     _f = Fernet(_raw)

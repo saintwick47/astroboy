@@ -24,6 +24,7 @@ Abre la ventana y desde ahí elegís qué hacer. No hace falta recordar subcoman
 | `poison`     | (activo, opt-in) LLMNR/NBNS para forzar NetNTLMv2. Solo con `--profile shadow` u `operator`. |
 | `sector`     | ASN → prefijos → dominios → certificados → emails, filtrado por radio. |
 | `recover`    | Drena la cola OSINT con backoff, deduplicación y modo sin terceros. |
+| `cpe`        | (activo, opt-in) fingerprint y matriz de credenciales por defecto del panel del módem; solo LAN privada y perfiles shadow/operator. |
 | `report`     | HTML + JSON + CSV, con `hits` y marcas de tiempo. Secretos solo con `--show-secrets`. |
 
 ## Requisitos
@@ -207,9 +208,12 @@ nueva, hacé backup del archivo.
 Cubren flags, migraciones (incluida la ventana de crash y concurrencia), dedupe,
 cifrado, NTLM Type 2/3, muestreo de prefijos, reporte, EAP, canal/frecuencia,
 probe response, mDNS/ARP, perfiles GHOST/SHADOW y construcción de paquetes
-LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 90 tests.
+LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 93 tests.
 
 ## OPSEC
+
+- `cpe` emite HTTP y prueba credenciales por defecto: solo con autorización,
+  perfil `shadow`/`operator` y objetivo privado/local. GHOST lo rechaza.
 
 - Modo monitor: no hay association ni auth.
 - Promiscuo en switch: solo broadcast/multicast salvo espejo de puerto.

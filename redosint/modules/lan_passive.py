@@ -1,3 +1,5 @@
+"""Escucha pasiva de LAN: inventario de nodos, rol y huella de CPE. No emite."""
+
 import logging
 import re
 
@@ -9,12 +11,19 @@ from scapy.layers.l2 import ARP, Ether
 from scapy.layers.netbios import NBNSQueryRequest
 
 from .. import db
-from ..util import norm_mac, ts
+from ..util import (ROLE_PREC, cpe_hint, gateway_of, ip_is_noise, norm_mac,
+                    ts, vendor)
 
 log = logging.getLogger("redosint.lan")
 
 FILTER = ("arp or udp port 5353 or udp port 5355 or udp port 137 or udp port 67 or udp port 68 "
           "or udp port 1900 or ether proto 0x88cc or ether dst 01:00:0c:cc:cc:cc")
+
+MDNS_PRINTER = ("_ipp", "_printer", "_pdl-datastream", "_scanner")
+MDNS_NAS = ("_smb", "_afpovertcp", "_nfs", "_webdav")
+MDNS_IOT = ("_airplay", "_raop", "_googlecast", "_spotify-connect", "_hap")
+CPE_SSDP = ("internetgatewaydevice", "wandevice", "wanconnectiondevice",
+            "wanipconnection", "internetgateway")
 
 
 def _txt(v):
@@ -23,101 +32,214 @@ def _txt(v):
     return str(v)
 
 
-def _host(c, ip, mac=None, name=None, os_hint=None):
-    if not ip:
+def _host(c, ip, mac=None, name=None, os_hint=None, create=True):
+    if ip_is_noise(ip):
         return
+    ip = str(ip).strip()
+    if not create:
+        if c.execute("SELECT 1 FROM hosts WHERE ip=?", (ip,)).fetchone() is None:
+            return
     c.execute("""INSERT INTO hosts(ip,mac,hostname,os,first_seen,last_seen) VALUES(?,?,?,?,?,?)
                  ON CONFLICT(ip) DO UPDATE SET last_seen=excluded.last_seen,
                  hostname=COALESCE(excluded.hostname,hosts.hostname),
                  mac=COALESCE(excluded.mac,hosts.mac),
                  os=COALESCE(excluded.os,hosts.os)""",
-              (str(ip), mac, name, os_hint, ts(), ts()))
+              (ip, mac, name, os_hint, ts(), ts()))
 
 
-def handle(c, pkt):
+def _role(c, ip, role, src):
+    """Sube el rol solo si tiene mas precedencia que el actual."""
+    if ip_is_noise(ip):
+        return
+    row = c.execute("SELECT role FROM hosts WHERE ip=?", (str(ip),)).fetchone()
+    if row is None:
+        return
+    current = row["role"] or "unknown"
+    if ROLE_PREC.get(role, 0) > ROLE_PREC.get(current, 0):
+        c.execute("UPDATE hosts SET role=?, role_src=? WHERE ip=?", (role, src, str(ip)))
+
+
+def _vendor(c, ip, value):
+    if not value or ip_is_noise(ip):
+        return
+    c.execute("UPDATE hosts SET vendor=COALESCE(vendor,?) WHERE ip=?",
+              (str(value)[:80], str(ip)))
+
+
+def _model(c, ip, value):
+    if not value or ip_is_noise(ip):
+        return
+    c.execute("UPDATE hosts SET model=COALESCE(model,?) WHERE ip=?",
+              (str(value)[:80], str(ip)))
+
+
+def _arp(c, pkt, gw):
+    a = pkt[ARP]
+    if a.op not in (1, 2):
+        return
+    src = str(a.psrc)
+    mac = norm_mac(a.hwsrc)
+    if src != "0.0.0.0":
+        _host(c, src, mac)
+        _vendor(c, src, vendor(mac))
+        if gw and src == gw:
+            _role(c, src, "gateway", "arp")
+        elif cpe_hint(vendor(mac)):
+            _role(c, src, "cpe", "oui")
+    _host(c, a.pdst, create=False)
+
+
+def _dhcp(c, pkt, gw):
+    d = pkt[DHCP]
+    opts = {o[0]: o[1] for o in d.options if isinstance(o, tuple)}
+    ip = pkt[BOOTP].yiaddr if pkt.haslayer(BOOTP) else None
+    if ip in (None, "0.0.0.0"):
+        ip = opts.get("requested_addr")
+    host = _txt(opts["hostname"]) if "hostname" in opts else None
+    vc = _txt(opts["vendor_class_id"]) if "vendor_class_id" in opts else None
+    mac = norm_mac(pkt[Ether].src) if pkt.haslayer(Ether) else None
+    _host(c, ip, mac, host, vc)
+    if host:
+        db.finding_once(c, "info", "Hostname por DHCP", f"{ip} -> {host} ({vc})")
+    router = opts.get("router")
+    if router:
+        router = str(router)
+        _host(c, router, create=False)
+        _role(c, router, "gateway", "dhcp")
+        if gw and router == gw:
+            db.finding_once(c, "info", "Gateway confirmado", f"{router} por DHCP")
+    domain = opts.get("domain")
+    if domain:
+        _host(c, ip, name=f"{host or ''}.{_txt(domain)}".strip("."))
+    if vc and cpe_hint(vc):
+        _role(c, ip, "cpe", "dhcp-vendor")
+
+
+def _nbns(c, pkt):
+    n = _txt(pkt[NBNSQueryRequest].QUESTION_NAME).strip()
+    if not n or n.upper() == "WORKGROUP":
+        return
+    src = pkt[IP].src if pkt.haslayer(IP) else None
+    mac = norm_mac(pkt[Ether].src) if pkt.haslayer(Ether) else None
+    _host(c, src, mac, n, "netbios")
+
+
+def _mdns(c, pkt):
+    d = pkt[DNS]
+    if d.qr != 1 or not pkt.haslayer(IP):
+        return
+    src = pkt[IP].src
+    an = d.an or []
+    count = int(d.ancount) if d.ancount is not None else len(an)
+    for i in range(count):
+        try:
+            rr = an[i]
+        except Exception:
+            break
+        if not isinstance(rr, DNSRR):
+            continue
+        val = _txt(rr.rdata)
+        name = _txt(rr.rrname).rstrip(".")
+        low = name.lower()
+        if rr.type in (1, 28):
+            _host(c, val, name=name)
+            if cpe_hint(name):
+                _role(c, val, "cpe", "mdns")
+        elif rr.type == 12:
+            svc = val.rstrip(".").lower()
+            _host(c, src, name=svc)
+            if any(s in svc for s in MDNS_PRINTER):
+                _role(c, src, "printer", "mdns")
+            elif any(s in svc for s in MDNS_NAS):
+                _role(c, src, "nas", "mdns")
+            elif any(s in svc for s in MDNS_IOT):
+                _role(c, src, "iot", "mdns")
+        elif rr.type == 33:
+            m = re.search(r"(\d+)\s+(\S+)", val)
+            if m:
+                _host(c, src, name=m.group(2).rstrip("."))
+                if cpe_hint(m.group(2)):
+                    _role(c, src, "cpe", "mdns-srv")
+
+
+def _ssdp(c, pkt):
+    raw = _txt(bytes(pkt[Raw]))
+    src = pkt[IP].src
+    mac = norm_mac(pkt[Ether].src) if pkt.haslayer(Ether) else None
+    srv = re.search(r"SERVER:\s*(.+)", raw, re.I)
+    usn = re.search(r"USN:\s*(.+)", raw, re.I)
+    loc = re.search(r"LOCATION:\s*(\S+)", raw, re.I)
+    _host(c, src, mac, usn.group(1).strip() if usn else None,
+          srv.group(1).strip() if srv else "upnp")
+    if srv:
+        _vendor(c, src, srv.group(1).strip())
+        _model(c, src, srv.group(1).strip())
+    low = raw.lower()
+    if loc or any(k in low for k in CPE_SSDP):
+        _role(c, src, "cpe", "ssdp")
+        db.finding_once(c, "info", "CPE por SSDP",
+                        f"{src} {(srv.group(1).strip() if srv else 'sin banner')}")
+    if loc:
+        m = re.search(r"https?://(\d+\.\d+\.\d+\.\d+)", loc.group(1))
+        if m:
+            _host(c, m.group(1), create=False)
+            _role(c, m.group(1), "cpe", "ssdp-location")
+
+
+def _cdp_lldp(c, pkt):
+    raw = _txt(bytes(pkt[Raw]))
+    m = re.search(r"(?:Device ID|System Name|Port ID)\D+(\S+)", raw)
+    if not m:
+        return
+    src = pkt[IP].src if pkt.haslayer(IP) else None
+    mac = norm_mac(pkt[Ether].src) if pkt.haslayer(Ether) else None
+    _host(c, src, mac, m.group(1), "switch-cdp/lldp")
+    _role(c, src, "cpe", "cdp")
+
+
+def handle(c, pkt, gw=None):
     try:
         if pkt.haslayer(ARP):
-            a = pkt[ARP]
-            if a.op in (1, 2) and a.psrc != "0.0.0.0":
-                _host(c, a.psrc, norm_mac(a.hwsrc))
-                _host(c, a.pdst)
+            _arp(c, pkt, gw)
             c.commit()
             return
-
         if pkt.haslayer(DHCP):
-            d = pkt[DHCP]
-            opts = {o[0]: o[1] for o in d.options if isinstance(o, tuple)}
-            ip = pkt[BOOTP].yiaddr if pkt.haslayer(BOOTP) else None
-            host = _txt(opts["hostname"]) if "hostname" in opts else None
-            vc = _txt(opts["vendor_class_id"]) if "vendor_class_id" in opts else None
-            if ip in (None, "0.0.0.0"):
-                ip = opts.get("requested_addr")
-            mac = norm_mac(pkt[Ether].src) if pkt.haslayer(Ether) else None
-            _host(c, ip, mac, host, vc)
-            if host:
-                db.finding_once(c, "info", "Hostname por DHCP", f"{ip} -> {host} ({vc})")
+            _dhcp(c, pkt, gw)
             c.commit()
             return
-
         if pkt.haslayer(NBNSQueryRequest):
-            n = pkt[NBNSQueryRequest].QUESTION_NAME
-            src = pkt[IP].src if pkt.haslayer(IP) else None
-            mac = norm_mac(pkt[Ether].src) if pkt.haslayer(Ether) else None
-            _host(c, src, mac, _txt(n), "netbios")
+            _nbns(c, pkt)
             c.commit()
             return
-
         if pkt.haslayer(DNS) and pkt.haslayer(UDP):
-            d = pkt[DNS]
-            if d.qr != 1 or not pkt.haslayer(IP):
-                return
-            src = pkt[IP].src
-            an = d.an or []
-            count = int(d.ancount) if d.ancount is not None else len(an)
-            for i in range(count):
-                try:
-                    rr = an[i]
-                except Exception:
-                    break
-                if not isinstance(rr, DNSRR):
-                    continue
-                val = _txt(rr.rdata)
-                name = _txt(rr.rrname).rstrip(".")
-                if rr.type in (1, 28):
-                    _host(c, val, name=name)
-                elif rr.type == 12:
-                    _host(c, src, name=val.rstrip("."))
-                elif rr.type == 33:
-                    m = re.search(r"(\d+)\s+(\S+)", val)
-                    if m:
-                        _host(c, src, name=m.group(2).rstrip("."))
+            _mdns(c, pkt)
             c.commit()
             return
-
         if pkt.haslayer(UDP) and pkt.haslayer(Raw) and pkt.haslayer(IP):
             if int(pkt[UDP].dport) == 1900:
-                raw = _txt(bytes(pkt[Raw]))
-                srv = re.search(r"SERVER:\s*(.+)", raw, re.I)
-                usn = re.search(r"USN:\s*(.+)", raw, re.I)
-                mac = norm_mac(pkt[Ether].src) if pkt.haslayer(Ether) else None
-                _host(c, pkt[IP].src, mac, usn.group(1).strip() if usn else None,
-                      srv.group(1).strip() if srv else "upnp")
+                _ssdp(c, pkt)
                 c.commit()
                 return
-            if pkt.haslayer(Ether) and str(pkt[Ether].dst).lower() in ("01:00:0c:cc:cc:cc",
-                                                                      "01:80:c2:00:00:0e"):
-                raw = _txt(bytes(pkt[Raw]))
-                m = re.search(r"(?:Device ID|System Name|Port ID)\D+(\S+)", raw)
-                if m:
-                    _host(c, pkt[IP].src, norm_mac(pkt[Ether].src), m.group(1), "switch-cdp/lldp")
-                    c.commit()
+            if pkt.haslayer(Ether) and str(pkt[Ether].dst).lower() in (
+                    "01:00:0c:cc:cc:cc", "01:80:c2:00:00:0e"):
+                _cdp_lldp(c, pkt)
+                c.commit()
     except Exception:
         log.debug("frame LAN descartado", exc_info=True)
 
 
 def start(cfg, stop):
     c = db.conn(cfg.db, "lan")
-    sniffer = AsyncSniffer(iface=cfg.iface, prn=lambda pkt: handle(c, pkt), store=0, filter=FILTER)
+    gw = gateway_of(cfg.iface)
+    if gw:
+        _host(c, gw)
+        _role(c, gw, "gateway", "route")
+        db.finding_once(c, "info", "Gateway de la interfaz", f"{gw} en {cfg.iface}")
+        c.commit()
+        print(f"[lan] gateway {gw}, escucha pasiva en {cfg.iface}")
+    else:
+        print(f"[lan] escucha pasiva en {cfg.iface} (sin gateway en la tabla de rutas)")
+    sniffer = AsyncSniffer(iface=cfg.iface, prn=lambda pkt: handle(c, pkt, gw),
+                           store=0, filter=FILTER)
     sniffer.start()
-    print(f"[lan] escucha pasiva en {cfg.iface}")
     return sniffer

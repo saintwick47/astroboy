@@ -1,7 +1,9 @@
 """Interfaz de ventana (Tkinter) para redosint."""
 
+import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -11,9 +13,12 @@ from tkinter import messagebox, scrolledtext, ttk
 
 from . import commands, logsetup
 from .config import BASE, Cfg
+from .util import iface_exists
 
 PYTHON = commands.python_executable()
 log = logging.getLogger("redosint.gui")
+
+CRED_LINE = re.compile(r"^\s*(\d+)\s+(\S+)\s+(\S+)\s+(.*)$")
 
 
 class App:
@@ -29,7 +34,7 @@ class App:
     # ---------------------------------------------------------------- UI
     def _build(self):
         self.root.title("redosint — GHOST")
-        self.root.geometry("1040x900")
+        self.root.geometry("1180x940")
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(3, weight=1)
 
@@ -39,7 +44,6 @@ class App:
         except tk.TclError:
             pass
 
-        # variables
         self.profile = tk.StringVar(value=self._cfg.profile)
         self.vantage = tk.StringVar(value=self._cfg.vantage_type)
         self.iface = tk.StringVar(value=self._cfg.iface)
@@ -56,14 +60,18 @@ class App:
         self.show_secrets = tk.BooleanVar(value=False)
         self.wifi_iface = tk.StringVar(value="wlan0")
         self.sweep_vantage = tk.StringVar(value="auto")
+        self.sweep_interval = tk.StringVar(value="10")
         self.matches = tk.StringVar()
         self.providers = tk.StringVar()
+        self.roles = tk.StringVar()
+        self.creds_host = tk.StringVar()
         self.as_json = tk.BooleanVar(value=False)
         self.run_id = tk.StringVar()
         self.hashcat_path = tk.StringVar()
         self.potfile = tk.StringVar()
         self.pcap = tk.StringVar()
         self.ssid = tk.StringVar()
+        self.preview = tk.StringVar(value="")
 
         cfg = ttk.LabelFrame(self.root, text="Configuración")
         cfg.grid(row=0, column=0, sticky="we", padx=10, pady=(10, 4))
@@ -82,8 +90,8 @@ class App:
                          row=0, column=3, sticky="we", padx=6, pady=3)
 
         ttk.Label(cfg, text="Interfaz").grid(row=1, column=0, sticky="w", padx=6, pady=3)
-        ttk.Entry(cfg, textvariable=self.iface, width=16).grid(
-            row=1, column=1, sticky="we", padx=6, pady=3)
+        self.iface_box = ttk.Combobox(cfg, textvariable=self.iface, width=16)
+        self.iface_box.grid(row=1, column=1, sticky="we", padx=6, pady=3)
         ttk.Label(cfg, text="Monitor").grid(row=1, column=2, sticky="w", padx=6, pady=3)
         ttk.Entry(cfg, textvariable=self.mon, width=16).grid(
             row=1, column=3, sticky="we", padx=6, pady=3)
@@ -108,19 +116,25 @@ class App:
         ttk.Entry(cfg, textvariable=self.wifi_iface, width=16).grid(
             row=5, column=1, sticky="we", padx=6, pady=3)
         ttk.Label(cfg, text="Vantage barrido").grid(row=5, column=2, sticky="w", padx=6, pady=3)
-        ttk.Combobox(cfg, textvariable=self.sweep_vantage, state="readonly",
-                     values=("auto", "air", "wire", "both"), width=14).grid(
-                         row=5, column=3, sticky="we", padx=6, pady=3)
+        box = ttk.Combobox(cfg, textvariable=self.sweep_vantage, state="readonly",
+                           values=("auto", "air", "wire", "both"), width=14)
+        box.grid(row=5, column=3, sticky="we", padx=6, pady=3)
+        box.bind("<<ComboboxSelected>>", self._refresh_preview)
 
-        ttk.Label(cfg, text="Run").grid(row=6, column=0, sticky="w", padx=6, pady=3)
+        ttk.Label(cfg, text="Volcado cada (s)").grid(row=6, column=0, sticky="w", padx=6, pady=3)
+        ttk.Spinbox(cfg, from_=2, to=120, textvariable=self.sweep_interval,
+                    width=14).grid(row=6, column=1, sticky="we", padx=6, pady=3)
+        ttk.Label(cfg, text="Run").grid(row=6, column=2, sticky="w", padx=6, pady=3)
         ttk.Entry(cfg, textvariable=self.run_id, width=16).grid(
-            row=6, column=1, sticky="we", padx=6, pady=3)
-        ttk.Label(cfg, text="Hashcat").grid(row=6, column=2, sticky="w", padx=6, pady=3)
-        ttk.Entry(cfg, textvariable=self.hashcat_path, width=16).grid(
             row=6, column=3, sticky="we", padx=6, pady=3)
-        ttk.Label(cfg, text="Potfile").grid(row=7, column=0, sticky="w", padx=6, pady=3)
-        ttk.Entry(cfg, textvariable=self.potfile).grid(
-            row=7, column=1, columnspan=3, sticky="we", padx=6, pady=3)
+
+        ttk.Label(cfg, text="Hashcat").grid(row=7, column=0, sticky="w", padx=6, pady=3)
+        ttk.Entry(cfg, textvariable=self.hashcat_path, width=16).grid(
+            row=7, column=1, sticky="we", padx=6, pady=3)
+        ttk.Label(cfg, text="Potfile").grid(row=7, column=2, sticky="w", padx=6, pady=3)
+        ttk.Entry(cfg, textvariable=self.potfile, width=16).grid(
+            row=7, column=3, sticky="we", padx=6, pady=3)
+
         ttk.Label(cfg, text="Pcap").grid(row=8, column=0, sticky="w", padx=6, pady=3)
         ttk.Entry(cfg, textvariable=self.pcap).grid(
             row=8, column=1, sticky="we", padx=6, pady=3)
@@ -128,7 +142,9 @@ class App:
         ttk.Entry(cfg, textvariable=self.ssid).grid(
             row=8, column=3, sticky="we", padx=6, pady=3)
 
-        # acciones
+        ttk.Label(cfg, textvariable=self.preview, foreground="#8ad6ff").grid(
+            row=9, column=0, columnspan=4, sticky="w", padx=6, pady=(2, 6))
+
         acts = ttk.LabelFrame(self.root, text="Qué hacer")
         acts.grid(row=1, column=0, sticky="we", padx=10, pady=4)
         for i in range(5):
@@ -143,9 +159,12 @@ class App:
             ("sweep", "Barrido", True),
             ("sniff-wifi", "Sniff WiFi", True),
             ("sniff-lan", "Sniff LAN", True),
-            ("creds", "Credenciales", True),
+            ("creds", "Capturar creds", True),
             ("poison", "Poison", True),
             ("sniff-all", "Sniff todo", True),
+            ("hosts", "Ver nodos", True),
+            ("creds-list", "Ver credenciales", True),
+            ("cpe", "Auditar CPE", True),
             ("sector", "Sector OSINT", False),
             ("recover", "Recover OSINT", False),
             ("replay", "Replay pcap", False),
@@ -160,55 +179,130 @@ class App:
             self.buttons[action] = (btn, root_only)
         self.buttons["poison"][0].configure(state="disabled")
 
-        # OSINT
-        osint = ttk.LabelFrame(self.root, text="Sector / informe")
-        osint.grid(row=2, column=0, sticky="we", padx=10, pady=4)
+        filt = ttk.LabelFrame(self.root, text="Filtros de barrido y sector")
+        filt.grid(row=2, column=0, sticky="we", padx=10, pady=4)
         for i in range(4):
-            osint.columnconfigure(i, weight=1 if i % 2 else 0)
-        ttk.Label(osint, text="Nombre").grid(row=0, column=0, sticky="w", padx=6, pady=3)
-        ttk.Entry(osint, textvariable=self.name).grid(row=0, column=1, sticky="we", padx=6, pady=3)
-        ttk.Label(osint, text="Dominio").grid(row=0, column=2, sticky="w", padx=6, pady=3)
-        ttk.Entry(osint, textvariable=self.domain).grid(row=0, column=3, sticky="we", padx=6, pady=3)
-        ttk.Label(osint, text="Lat").grid(row=1, column=0, sticky="w", padx=6, pady=3)
-        ttk.Entry(osint, textvariable=self.lat).grid(row=1, column=1, sticky="we", padx=6, pady=3)
-        ttk.Label(osint, text="Lon").grid(row=1, column=2, sticky="w", padx=6, pady=3)
-        ttk.Entry(osint, textvariable=self.lon).grid(row=1, column=3, sticky="we", padx=6, pady=3)
-        ttk.Label(osint, text="Radio km").grid(row=2, column=0, sticky="w", padx=6, pady=3)
-        ttk.Entry(osint, textvariable=self.radius, width=10).grid(row=2, column=1, sticky="w", padx=6, pady=3)
-        ttk.Checkbutton(osint, text="Mostrar secretos en el informe",
-                        variable=self.show_secrets).grid(row=2, column=2, columnspan=2,
-                                                         sticky="w", padx=6, pady=3)
-        ttk.Label(osint, text="Match (regex, coma)").grid(row=3, column=0, sticky="w", padx=6, pady=3)
-        ttk.Entry(osint, textvariable=self.matches).grid(
-            row=3, column=1, columnspan=3, sticky="we", padx=6, pady=3)
-        ttk.Label(osint, text="Provider (regex)").grid(row=4, column=0, sticky="w", padx=6, pady=3)
-        ttk.Entry(osint, textvariable=self.providers).grid(
-            row=4, column=1, columnspan=2, sticky="we", padx=6, pady=3)
-        ttk.Checkbutton(osint, text="JSON", variable=self.as_json).grid(
-            row=4, column=3, sticky="w", padx=6, pady=3)
+            filt.columnconfigure(i, weight=1 if i % 2 else 0)
+        ttk.Label(filt, text="Rol").grid(row=0, column=0, sticky="w", padx=6, pady=3)
+        ttk.Entry(filt, textvariable=self.roles).grid(
+            row=0, column=1, sticky="we", padx=6, pady=3)
+        ttk.Label(filt, text="Host creds").grid(row=0, column=2, sticky="w", padx=6, pady=3)
+        ttk.Entry(filt, textvariable=self.creds_host).grid(
+            row=0, column=3, sticky="we", padx=6, pady=3)
+        ttk.Label(filt, text="Match (regex)").grid(row=1, column=0, sticky="w", padx=6, pady=3)
+        ttk.Entry(filt, textvariable=self.matches).grid(
+            row=1, column=1, columnspan=3, sticky="we", padx=6, pady=3)
+        ttk.Label(filt, text="Provider (regex)").grid(row=2, column=0, sticky="w", padx=6, pady=3)
+        ttk.Entry(filt, textvariable=self.providers).grid(
+            row=2, column=1, columnspan=2, sticky="we", padx=6, pady=3)
+        ttk.Checkbutton(filt, text="JSON", variable=self.as_json).grid(
+            row=2, column=3, sticky="w", padx=6, pady=3)
 
-        # log
+        ttk.Label(filt, text="Nombre").grid(row=3, column=0, sticky="w", padx=6, pady=3)
+        ttk.Entry(filt, textvariable=self.name).grid(row=3, column=1, sticky="we", padx=6, pady=3)
+        ttk.Label(filt, text="Dominio").grid(row=3, column=2, sticky="w", padx=6, pady=3)
+        ttk.Entry(filt, textvariable=self.domain).grid(row=3, column=3, sticky="we", padx=6, pady=3)
+        ttk.Label(filt, text="Lat").grid(row=4, column=0, sticky="w", padx=6, pady=3)
+        ttk.Entry(filt, textvariable=self.lat).grid(row=4, column=1, sticky="we", padx=6, pady=3)
+        ttk.Label(filt, text="Lon").grid(row=4, column=2, sticky="w", padx=6, pady=3)
+        ttk.Entry(filt, textvariable=self.lon).grid(row=4, column=3, sticky="we", padx=6, pady=3)
+        ttk.Label(filt, text="Radio km").grid(row=5, column=0, sticky="w", padx=6, pady=3)
+        ttk.Entry(filt, textvariable=self.radius, width=10).grid(
+            row=5, column=1, sticky="w", padx=6, pady=3)
+        ttk.Checkbutton(filt, text="Mostrar secretos",
+                        variable=self.show_secrets).grid(
+                            row=5, column=2, columnspan=2, sticky="w", padx=6, pady=3)
+
+        nb = ttk.Notebook(self.root)
+        nb.grid(row=3, column=0, sticky="nsew", padx=10, pady=4)
+
+        self.tree = ttk.Treeview(nb, columns=("role", "kind", "id", "label",
+                                              "provider", "creds", "score"),
+                                 show="headings", height=12)
+        for col, title, width in (("role", "Rol", 90), ("kind", "Tipo", 70),
+                                  ("id", "IP / MAC", 150), ("label", "Nombre", 200),
+                                  ("provider", "Vendor", 160), ("creds", "Creds", 60),
+                                  ("score", "Score", 60)):
+            self.tree.heading(col, text=title)
+            self.tree.column(col, width=width, anchor="w")
+        self.tree.tag_configure("cand", background="#1d3348")
+        self.tree.tag_configure("gw", background="#3a2a12")
+        sb = ttk.Scrollbar(nb, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        frame1 = ttk.Frame(nb)
+        frame1.columnconfigure(0, weight=1)
+        frame1.rowconfigure(0, weight=1)
+        self.tree.grid(in_=frame1, row=0, column=0, sticky="nsew")
+        sb.grid(in_=frame1, row=0, column=1, sticky="ns")
+        nb.add(frame1, text="Nodos")
+
+        self.ctree = ttk.Treeview(nb, columns=("id", "proto", "host", "user",
+                                               "secret", "hits", "last"),
+                                  show="headings", height=12)
+        for col, title, width in (("id", "ID", 50), ("proto", "Proto", 100),
+                                  ("host", "Host", 150), ("user", "Usuario", 170),
+                                  ("secret", "Clave / hash", 220), ("hits", "Hits", 60),
+                                  ("last", "Última", 150)):
+            self.ctree.heading(col, text=title)
+            self.ctree.column(col, width=width, anchor="w")
+        sb2 = ttk.Scrollbar(nb, orient="vertical", command=self.ctree.yview)
+        self.ctree.configure(yscrollcommand=sb2.set)
+        frame2 = ttk.Frame(nb)
+        frame2.columnconfigure(0, weight=1)
+        frame2.rowconfigure(0, weight=1)
+        self.ctree.grid(in_=frame2, row=0, column=0, sticky="nsew")
+        sb2.grid(in_=frame2, row=0, column=1, sticky="ns")
+        nb.add(frame2, text="Credenciales")
+
         logf = ttk.LabelFrame(self.root, text="Salida")
-        logf.grid(row=3, column=0, sticky="nsew", padx=10, pady=4)
+        logf.grid(row=4, column=0, sticky="nsew", padx=10, pady=4)
         logf.columnconfigure(0, weight=1)
         logf.rowconfigure(0, weight=1)
-        self.log = scrolledtext.ScrolledText(logf, height=20, wrap="word",
+        self.log = scrolledtext.ScrolledText(logf, height=12, wrap="word",
                                              state="disabled", font=("monospace", 9))
         self.log.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
 
         bottom = ttk.Frame(self.root)
-        bottom.grid(row=4, column=0, sticky="we", padx=10, pady=(0, 10))
+        bottom.grid(row=5, column=0, sticky="we", padx=10, pady=(0, 10))
         bottom.columnconfigure(0, weight=1)
         self.status = ttk.Label(bottom, text="listo")
         self.status.grid(row=0, column=0, sticky="w")
         self.stop_btn = ttk.Button(bottom, text="Detener", command=self.stop, state="disabled")
         self.stop_btn.grid(row=0, column=1, padx=4)
-        ttk.Button(bottom, text="Ver log", command=self.open_log).grid(row=0, column=2, padx=4)
-        ttk.Button(bottom, text="Limpiar", command=self.clear).grid(row=0, column=3, padx=4)
-        ttk.Button(bottom, text="Salir", command=self.close).grid(row=0, column=4, padx=4)
+        ttk.Button(bottom, text="Refrescar", command=self.refresh).grid(row=0, column=2, padx=4)
+        ttk.Button(bottom, text="Ver log", command=self.open_log).grid(row=0, column=3, padx=4)
+        ttk.Button(bottom, text="Limpiar", command=self.clear).grid(row=0, column=4, padx=4)
+        ttk.Button(bottom, text="Salir", command=self.close).grid(row=0, column=5, padx=4)
 
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.root.report_callback_exception = self._tk_exception
+        self._fill_ifaces()
+        self._refresh_preview()
+
+    def _fill_ifaces(self):
+        try:
+            names = sorted(os.listdir("/sys/class/net"))
+        except OSError:
+            names = []
+        names = [n for n in names if n != "lo"]
+        self.iface_box.configure(values=names)
+        if names and self.iface.get() not in names:
+            self.iface.set(names[0])
+
+    def _refresh_preview(self, *_):
+        mon_ok = iface_exists(self.mon.get().strip())
+        wifi_ok = iface_exists(self.wifi_iface.get().strip())
+        mode = self.sweep_vantage.get()
+        if mode == "auto":
+            if mon_ok and wifi_ok:
+                text = "auto resolverá: both (monitor + cableada)"
+            elif mon_ok:
+                text = "auto resolverá: air (solo monitor)"
+            else:
+                text = f"auto resolverá: wire sobre {self.iface.get()} (sin monitor)"
+        else:
+            text = f"vantage fijo: {mode}"
+        self.preview.set(text)
 
     # ---------------------------------------------------------------- estado
     def _state(self):
@@ -216,6 +310,10 @@ class App:
             seconds = int(self.seconds.get())
         except ValueError:
             seconds = 0
+        try:
+            interval = int(self.sweep_interval.get())
+        except ValueError:
+            interval = 10
         return commands.GuiState(
             profile=self.profile.get(), vantage=self.vantage.get(),
             iface=self.iface.get().strip(), mon=self.mon.get().strip(),
@@ -227,7 +325,9 @@ class App:
             show_secrets=bool(self.show_secrets.get()),
             wifi_iface=self.wifi_iface.get().strip() or "wlan0",
             sweep_vantage=self.sweep_vantage.get(),
+            sweep_interval=interval,
             matches=self.matches.get(), providers=self.providers.get(),
+            roles=self.roles.get(), creds_host=self.creds_host.get().strip(),
             as_json=bool(self.as_json.get()), run_id=self.run_id.get().strip(),
             hashcat_path=self.hashcat_path.get().strip(),
             potfile=self.potfile.get().strip(),
@@ -235,12 +335,26 @@ class App:
 
     # ---------------------------------------------------------------- acciones
     def _update_poison(self, *_):
-        btn = self.buttons["poison"][0]
-        btn.configure(state="normal" if self.profile.get() != "ghost" else "disabled")
+        ghost = self.profile.get() == "ghost"
+        self.buttons["poison"][0].configure(state="disabled" if ghost else "normal")
+        if "cpe" in self.buttons:
+            self.buttons["cpe"][0].configure(state="disabled" if ghost else "normal")
+
+    def _missing(self, action):
+        need = {"crack": "hashcat", "export": "hcxhashtool"}
+        binary = need.get(action)
+        if binary and shutil.which(binary) is None:
+            messagebox.showwarning(
+                "redosint", f"Falta el binario '{binary}'.\n\n"
+                            f"Instalalo con: sudo pacman -S hashcat hcxtools")
+            return True
+        return False
 
     def run_action(self, action):
         if self.proc is not None and self.proc.poll() is None:
             messagebox.showwarning("redosint", "Hay una acción en curso. Usá Detener.")
+            return
+        if self._missing(action):
             return
         try:
             cmd = commands.build_command(action, self._state(), python=PYTHON)
@@ -258,6 +372,7 @@ class App:
                                      "Abrí una terminal y corré:\n\n" + " ".join(cmd))
                 return
 
+        self._last_action = action
         log.info("acción=%s cmd=%s", action, " ".join(cmd))
         self._append("$ " + " ".join(cmd))
         self._set_running(True)
@@ -277,7 +392,7 @@ class App:
         proc = self.proc
         try:
             for line in proc.stdout:
-                self.root.after(0, self._append, line.rstrip())
+                self.root.after(0, self._line, line.rstrip())
             code = proc.wait()
         except Exception:
             code = -1
@@ -285,8 +400,38 @@ class App:
             self.root.after(0, self._append, "[error] fallo leyendo la salida; ver log")
         self.root.after(0, self._done, code)
 
+    def _line(self, text):
+        self._append(text)
+        if self._last_action == "creds-list":
+            self._cred_row(text)
+        elif self._last_action == "hosts":
+            self._node_row(text)
+
+    def _node_row(self, text):
+        parts = re.split(r"\s{2,}", text.strip())
+        if len(parts) >= 8 and parts[0] in (
+                "gateway", "cpe", "nas", "printer", "iot", "host", "unknown"):
+            tag = "gw" if parts[0] == "gateway" else ("cand" if parts[-1] == "*" else "")
+            self.tree.insert("", "end", values=(
+                parts[0], parts[1], parts[2], parts[3], parts[4],
+                parts[5], parts[6]), tags=(tag,) if tag else ())
+
+    def _cred_row(self, text):
+        m = CRED_LINE.match(text)
+        if not m:
+            return
+        rest = re.split(r"\s{2,}", m.group(4).strip())
+        user = rest[0] if rest else ""
+        secret = rest[1] if len(rest) > 1 else ""
+        hits = rest[2] if len(rest) > 2 else ""
+        last = rest[3] if len(rest) > 3 else ""
+        self.ctree.insert("", "end", values=(
+            m.group(1), m.group(2), m.group(3), user, secret, hits, last))
+
     def _done(self, code):
         log.info("acción finalizada código=%s", code)
+        if code == 1 and self._last_action == "crack":
+            self._append("[fin] hashcat agotó el diccionario sin resultado (rc=1)")
         self._append(f"[fin] código {code}")
         self._set_running(False)
         self.proc = None
@@ -298,6 +443,14 @@ class App:
         if not running:
             self._update_poison()
         self.status.configure(text="ejecutando…" if running else "listo")
+
+    def refresh(self):
+        self.tree.delete(*self.tree.get_children())
+        self.ctree.delete(*self.ctree.get_children())
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        self.run_action("hosts")
+        self.root.after(1500, lambda: self.run_action("creds-list"))
 
     def stop(self):
         if self.proc is None or self.proc.poll() is not None:

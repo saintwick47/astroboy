@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import math
 import os
@@ -13,18 +14,22 @@ MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
 
 _vendor_cache = {}
 
-# Directorios compartidos: nunca se les cambia el modo.
+# Roles de host, de menor a mayor peso. El indice da la precedencia.
+ROLE_ORDER = ("unknown", "host", "iot", "printer", "nas", "cpe", "gateway")
+ROLE_PREC = {role: i for i, role in enumerate(ROLE_ORDER)}
+
+CPE_HINT = re.compile(
+    r"tp-?link|huawei|zte|mikrotik|ubiquiti|draytek|arris|technicolor|sagemcom|"
+    r"fiberhome|nokia|calix|zhone|vantiva|broadcom|router|gateway|modem|"
+    r"internetgatewaydevice|wanconnectiondevice|dsl|ont|gpon|ont-", re.I)
+
 SHARED_PREFIXES = ("/proc", "/sys", "/dev", "/run", "/tmp", "/var/tmp",
                    "/usr", "/etc", "/var", "/boot", "/opt", "/srv",
                    "/mnt", "/media")
 
 
 def harden_dir(path, mode=0o700):
-    """Endurece un directorio privado; no toca padres compartidos.
-
-    Denylista por realpath: /tmp, /var/tmp, /dev/shm, /run, /home (y homes
-    ajenos), /root, /usr, /etc, /var, /boot, /opt, /srv, /mnt, /media y /.
-    """
+    """Endurece un directorio privado; no toca padres compartidos."""
     if not path:
         return
     real = os.path.realpath(path)
@@ -55,6 +60,40 @@ def norm_mac(m):
         m = m.decode("ascii", "ignore")
     m = str(m).lower().replace("-", ":")
     return m if MAC_RE.match(m) else None
+
+
+def ip_is_noise(ip):
+    """Direcciones que no son un nodo: multicast, broadcast, loopback, link-local."""
+    if not ip:
+        return True
+    try:
+        a = ipaddress.ip_address(str(ip).strip())
+    except ValueError:
+        return True
+    if a.is_multicast or a.is_unspecified or a.is_loopback or a.is_link_local:
+        return True
+    return a == ipaddress.ip_address("255.255.255.255")
+
+
+def cpe_hint(*values):
+    for value in values:
+        if value and CPE_HINT.search(str(value)):
+            return True
+    return False
+
+
+def gateway_of(iface):
+    """Gateway IPv4 de la interfaz, leido de la tabla de rutas (sin emitir)."""
+    if not iface:
+        return None
+    try:
+        rc, out, _ = run(["ip", "-4", "route", "show", "default", "dev", iface])
+    except RuntimeError:
+        return None
+    if rc != 0:
+        return None
+    m = re.search(r"via (\d+\.\d+\.\d+\.\d+)", out)
+    return m.group(1) if m else None
 
 
 def jitter(lo, hi):

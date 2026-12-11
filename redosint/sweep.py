@@ -1,10 +1,12 @@
-"""Barrido pasivo de nodos (GHOST): inventario y candidatos, sin emitir."""
+"""Barrido pasivo de nodos (GHOST): inventario, roles y candidatos. No emite."""
 
 import contextlib
+import ipaddress
 import json
 import logging
 import os
 import re
+import threading
 import time
 
 from . import db, netguard
@@ -14,10 +16,28 @@ from .util import iface_exists, vendor
 log = logging.getLogger("redosint.sweep")
 
 DEFAULT_SECONDS = 900
+DEFAULT_INTERVAL = 10
+LIVE_ROWS = 8
+
+ROLE_SCORE = {"gateway": 20, "cpe": 15, "ap": 12, "nas": 6, "printer": 3,
+              "iot": 2, "host": 1, "unknown": 1}
+FORCE_CANDIDATE = ("gateway", "cpe", "ap")
+
+
+def _has_default(iface):
+    try:
+        with open("/proc/net/route") as fh:
+            for line in fh.readlines()[1:]:
+                parts = line.split()
+                if len(parts) > 2 and parts[0] == iface and parts[1] == "00000000":
+                    return True
+    except OSError:
+        pass
+    return False
 
 
 def _first_iface():
-    """Primera interfaz no loopback, prefiriendo una que esté up."""
+    """Primera interfaz no virtual; prefiere up y con ruta por defecto."""
     try:
         names = os.listdir("/sys/class/net")
     except OSError:
@@ -32,8 +52,9 @@ def _first_iface():
                 state = fh.read().strip()
         except OSError:
             state = "unknown"
-        found.append((0 if state == "up" else 1, name))
-    return sorted(found)[0][1] if found else None
+        found.append((0 if state == "up" else 1,
+                      0 if _has_default(name) else 1, name))
+    return sorted(found)[0][2] if found else None
 
 
 def resolve_vantage(cfg, wifi_iface="wlan0"):
@@ -88,48 +109,57 @@ def _provider_from_result(raw):
     return " | ".join(dict.fromkeys(found))
 
 
-def collect(c, patterns=(), providers=(), enrich=None):
-    """Devuelve nodos de las tablas pasivas, rankeados y marcados."""
+def collect(c, patterns=(), providers=(), roles=(), enrich=None):
+    """Devuelve nodos de las tablas pasivas, rankeados por rol y marcados."""
     nodes = []
 
-    def add(kind, ident, label, fields, provider, score, first, last, evidence=1, extra=None):
+    def add(kind, ident, label, fields, provider, role, base,
+            first, last, evidence=1, extra=None):
+        role = role or "unknown"
+        score = base + ROLE_SCORE.get(role, 1)
         nodes.append({
             "kind": kind, "id": str(ident), "label": str(label),
-            "provider": provider or "", "score": score,
+            "provider": provider or "", "role": role, "score": score,
             "evidence": evidence, "first_seen": first, "last_seen": last,
             "fields": [str(f) for f in fields if f],
             "extra": extra or {}, "matches": [], "candidate": False,
         })
 
     for r in c.execute("SELECT * FROM hosts"):
-        v = vendor(r["mac"])
-        add("host", r["ip"], r["hostname"] or r["ip"],
-            [r["ip"], r["mac"], r["hostname"], r["os"], v], v,
-            1 + (2 if r["hostname"] else 0) + (1 if r["mac"] else 0),
-            r["first_seen"], r["last_seen"])
+        creds = c.execute("SELECT COUNT(*) FROM creds WHERE host=?", (r["ip"],)).fetchone()[0]
+        v = r["vendor"] or vendor(r["mac"])
+        add("host", r["ip"], r["hostname"] or r["model"] or r["ip"],
+            [r["ip"], r["mac"], r["hostname"], r["model"], v, r["os"]],
+            v, r["role"],
+            1 + (2 if r["hostname"] else 0) + (1 if r["mac"] else 0) + min(int(creds), 5) * 2,
+            r["first_seen"], r["last_seen"],
+            evidence=1 + int(creds), extra={"creds": int(creds)})
 
     for r in c.execute("SELECT * FROM bssid"):
         add("ap", r["bssid"], r["ssid"] or r["bssid"],
             [r["bssid"], r["ssid"], r["channel"], r["crypto"], r["vendor"]],
-            r["vendor"], 2 + (2 if r["ssid"] else 0),
+            r["vendor"], "ap", 2 + (2 if r["ssid"] else 0),
             r["first_seen"], r["last_seen"])
 
     for r in c.execute("SELECT * FROM clients"):
-        probes = c.execute("SELECT COUNT(*) FROM probes WHERE mac=?", (r["mac"],)).fetchone()[0]
-        add("client", r["mac"], r["mac"],
-            [r["mac"], r["vendor"]], r["vendor"],
-            1 + min(int(probes), 5), r["first_seen"], r["last_seen"],
-            evidence=1 + int(probes))
+        probes = c.execute("SELECT COALESCE(SUM(hits),0) FROM probes WHERE mac=?",
+                           (r["mac"],)).fetchone()[0]
+        add("client", r["mac"], r["mac"], [r["mac"], r["vendor"]],
+            r["vendor"], "iot", 1 + min(int(probes), 5),
+            r["first_seen"], r["last_seen"], evidence=1 + int(probes))
 
     for r in c.execute("SELECT * FROM eap"):
-        add("eap", r["identity"], r["identity"],
-            [r["identity"], r["mac"]], "", 3, r["ts"], r["ts"])
+        add("eap", r["identity"], r["identity"], [r["identity"], r["mac"]],
+            "", "host", 3, r["ts"], r["ts"])
 
     for r in c.execute("SELECT * FROM osint WHERE status='done'"):
         prov = _provider_from_result(r["result"])
-        add("osint", r["value"], r["value"],
-            [r["kind"], r["value"], prov], prov, 1, r["ts"], r["ts"],
-            extra={"kind": r["kind"]})
+        add("osint", r["value"], r["value"], [r["kind"], r["value"], prov],
+            prov, "unknown", 1, r["ts"], r["ts"], extra={"kind": r["kind"]})
+
+    if roles:
+        wanted = {x.lower() for x in roles}
+        nodes = [n for n in nodes if n["role"] in wanted]
 
     if enrich:
         enrich(nodes)
@@ -137,8 +167,9 @@ def collect(c, patterns=(), providers=(), enrich=None):
     for node in nodes:
         hay = json.dumps(node, ensure_ascii=False)
         node["matches"] = [p.pattern for p in patterns if p.search(hay)]
-        node["candidate"] = bool(node["matches"]) or any(
-            p.search(node["provider"]) for p in providers)
+        node["candidate"] = (bool(node["matches"])
+                             or any(p.search(node["provider"]) for p in providers)
+                             or node["role"] in FORCE_CANDIDATE)
     nodes.sort(key=lambda n: (not n["candidate"], -n["score"], n["last_seen"] or ""))
     return nodes
 
@@ -166,27 +197,56 @@ def _enricher(cfg, providers):
 
 
 def _print_table(nodes):
-    print(f"{'kind':8} {'id':18} {'label':22} {'provider':22} "
-          f"{'ev':>4} {'score':>5}  cand")
-    print("-" * 96)
+    print(f"{'role':8} {'kind':7} {'id':17} {'label':20} {'provider':18} "
+          f"{'cr':>3} {'ev':>4} {'score':>5}  cand")
+    print("-" * 104)
     for n in nodes:
-        label = (n["label"] or "")[:22]
-        provider = (n["provider"] or "")[:22]
-        print(f"{n['kind']:8} {n['id'][:18]:18} {label:22} {provider:22} "
-              f"{n['evidence']:>4} {n['score']:>5}  "
+        print(f"{n['role'][:8]:8} {n['kind']:7} {n['id'][:17]:17} "
+              f"{(n['label'] or '')[:20]:20} {(n['provider'] or '')[:18]:18} "
+              f"{n['extra'].get('creds', 0):>3} {n['evidence']:>4} {n['score']:>5}  "
               f"{'*' if n['candidate'] else ''}")
 
 
+def render_nodes(nodes, as_json=False):
+    if as_json:
+        print(json.dumps(nodes, ensure_ascii=False, indent=2, default=str))
+        return
+    _print_table(nodes)
+    candidates = [n for n in nodes if n["candidate"]]
+    if candidates:
+        print("\n[candidatos]")
+        for n in candidates:
+            print(f"  {n['role']} {n['kind']} {n['id']} {n['label']} "
+                  f"provider={n['provider']!r} matches={n['matches']}")
+    else:
+        print("\n[sin candidatos] no se detectó gateway/CPE/AP ni hubo coincidencias")
+
+
+def _live(c, cfg, patterns, providers, roles, enrich, stop, interval):
+    """Volcado parcial para que la ventana muestre nodos mientras corre."""
+    while not stop["v"]:
+        for _ in range(int(interval * 2)):
+            if stop["v"]:
+                return
+            time.sleep(0.5)
+        try:
+            nodes = collect(c, patterns, providers, roles, enrich)
+        except Exception:
+            log.debug("volcado parcial falló", exc_info=True)
+            continue
+        print(f"\n[parcial {time.strftime('%H:%M:%S')}] {len(nodes)} nodos")
+        _print_table(nodes[:LIVE_ROWS])
+
+
 def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
-        as_json=False, wifi_iface="wlan0"):
+        as_json=False, wifi_iface="wlan0", roles=(), interval=DEFAULT_INTERVAL):
     from .profile import Profile, validate
 
     vantage, _ = resolve_vantage(cfg, wifi_iface)
     if vantage not in ("air", "wire", "both"):
         raise SystemExit("[error] vantage-type debe ser auto|air|wire|both")
     if vantage == "both":
-        validate(cfg.profile, "air")   # valida el perfil
-        p = Profile.parse(cfg.profile)
+        p, _ = validate(cfg.profile, "air")
     else:
         p, _ = validate(cfg.profile, vantage)
 
@@ -198,7 +258,7 @@ def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
     meta = {"channels": cfg.channels, "mon": cfg.mon,
             "profile": p.value, "vantage": vantage,
             "seconds": int(seconds), "match": list(matches),
-            "provider": list(providers)}
+            "provider": list(providers), "roles": list(roles)}
     run_id = db.start_run(c, "sweep", cfg.iface, json.dumps(meta),
                           p.value, vantage)
     stop = {"v": False}
@@ -215,7 +275,7 @@ def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
 
     log.info("sweep perfil=%s vantage=%s iface=%s mon=%s wifi_iface=%s segundos=%s db=%s",
              p.value, vantage, cfg.iface, cfg.mon, wifi_iface, int(seconds), cfg.db)
-    print(f"[sweep] perfil={p.value} vantage={vantage} "
+    print(f"[sweep] perfil={p.value} vantage={vantage} iface={cfg.iface} "
           f"{int(seconds)}s")
     if p.value == "ghost" and vantage in ("air", "both"):
         ctx = netguard.session(p.value, "air", wifi_iface, cfg.mon)
@@ -223,6 +283,7 @@ def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
         ctx = contextlib.nullcontext()
 
     sniffers = []
+    live = None
     degraded = None
     try:
         with ctx:
@@ -230,6 +291,10 @@ def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
                 sniffers.append(wifi_passive.start(cfg, stop))
             if vantage in ("wire", "both"):
                 sniffers.append(lan_passive.start(cfg, stop))
+            live = threading.Thread(
+                target=_live, daemon=True,
+                args=(c, cfg, patterns, provider_rx, roles, enrich, stop, interval))
+            live.start()
             t0 = time.time()
             while not stop["v"] and time.time() - t0 < int(seconds):
                 time.sleep(0.5)
@@ -258,23 +323,59 @@ def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
         db.close(cfg.db)
         raise SystemExit(f"[ghost-degraded] {degraded}")
 
-    nodes = collect(c, patterns, provider_rx, enrich)
+    nodes = collect(c, patterns, provider_rx, roles, enrich)
     candidates = [n for n in nodes if n["candidate"]]
     log.info("sweep fin nodos=%d candidatos=%d", len(nodes), len(candidates))
-    if as_json:
-        print(json.dumps(nodes, ensure_ascii=False, indent=2, default=str))
-    else:
-        print(f"[sweep] {len(nodes)} nodos, {len(candidates)} candidatos")
-        _print_table(nodes)
-        if candidates:
-            print("\n[candidatos]")
-            for n in candidates:
-                print(f"  {n['kind']} {n['id']} {n['label']} "
-                      f"provider={n['provider']!r} matches={n['matches']}")
+    print(f"\n[sweep] {len(nodes)} nodos, {len(candidates)} candidatos")
+    render_nodes(nodes, as_json)
+    if not nodes and vantage == "wire":
+        print("[sweep] LAN pasiva sin nodos: solo se ve broadcast/multicast; "
+              "para nodos silenciosos hace falta SPAN o un escaneo activo autorizado.")
+    db.close(cfg.db)
+    return 0
+
+
+def hosts_view(cfg, roles=(), as_json=False):
+    """Vista de nodos ya recolectados, sin capturar."""
+    c = db.conn(cfg.db)
+    nodes = collect(c, [], [], roles)
+    render_nodes(nodes, as_json)
+    db.close(cfg.db)
+    return 0
+
+
+def creds_view(cfg, show_secrets=False, host=None):
+    """Vista de credenciales capturadas."""
+    from . import crypto
+
+    c = db.conn(cfg.db)
+    sql = """SELECT c.id, c.proto, c.host, c.username, c.password, c.hash_type,
+                    c.hashval, c.confidence, c.hits, c.last_ts
+             FROM creds c"""
+    args = ()
+    if host:
+        sql += " WHERE c.host = ?"
+        args = (host,)
+    sql += " ORDER BY c.host, c.proto, c.id"
+    rows = c.execute(sql, args).fetchall()
+    if not rows:
+        print("[creds] sin credenciales en la base")
+        db.close(cfg.db)
+        return 0
+    print(f"{'id':>4} {'proto':10} {'host':17} {'usuario':18} {'clave/hash':22} "
+          f"{'hits':>4}  ultima")
+    print("-" * 96)
+    for r in rows:
+        if r["hash_type"]:
+            secret = crypto.dec_or_none(r["hashval"]) or r["hashval"] or ""
+            secret = secret[:22]
         else:
-            print("\n[sweep] sin candidatos con los patrones dados")
-        if not nodes and vantage == "wire":
-            print("[sweep] LAN pasiva sin nodos: solo se ve broadcast/multicast; "
-                  "para nodos silenciosos hace falta SPAN o un escaneo activo autorizado.")
+            raw = crypto.dec(r["password"])
+            secret = raw if show_secrets else ("******" if raw else "")
+        user = crypto.dec(r["username"]) or ""
+        print(f"{r['id']:>4} {r['proto']:10} {r['host'][:17]:17} {user[:18]:18} "
+              f"{secret[:22]:22} {r['hits']:>4}  {r['last_ts'] or ''}")
+    if not show_secrets:
+        print("\n[creds] claves enmascaradas; usá --show-secrets")
     db.close(cfg.db)
     return 0

@@ -45,11 +45,33 @@ class TestSweepCollect(unittest.TestCase):
         self.assertTrue(by_kind["osint"]["candidate"])
         self.assertEqual(by_kind["osint"]["provider"], "COOPERATIVA DE INTERNET")
 
-    def test_sin_patrones_no_hay_candidatos(self):
+    def test_sin_patrones_solo_candidatos_por_rol(self):
+        """Sin regex, solo gateway/cpe/ap son candidatos."""
         c = self._db()
         nodes = sweep.collect(c)
         self.assertTrue(nodes)
-        self.assertFalse(any(n["candidate"] for n in nodes))
+        for n in nodes:
+            self.assertEqual(n["candidate"], n["role"] in sweep.FORCE_CANDIDATE,
+                             f"{n['kind']} rol={n['role']}")
+        by_kind = {n["kind"]: n for n in nodes}
+        self.assertTrue(by_kind["ap"]["candidate"])
+        self.assertFalse(by_kind["host"]["candidate"])
+        self.assertFalse(by_kind["client"]["candidate"])
+
+    def test_gateway_es_candidato_sin_patrones(self):
+        c = self._db()
+        c.execute("INSERT INTO hosts(ip,role,first_seen,last_seen) "
+                  "VALUES('192.168.1.1','gateway','t1','t1')")
+        c.commit()
+        nodes = sweep.collect(c)
+        gw = next(n for n in nodes if n["id"] == "192.168.1.1")
+        self.assertTrue(gw["candidate"])
+        self.assertEqual(nodes[0]["id"], "192.168.1.1")   # gateway primero
+
+    def test_filtro_por_rol(self):
+        c = self._db()
+        nodes = sweep.collect(c, roles=["ap"])
+        self.assertEqual([n["kind"] for n in nodes], ["ap"])
 
 
 if __name__ == "__main__":

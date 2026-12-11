@@ -8,17 +8,20 @@ from dataclasses import dataclass
 from .config import BASE
 from .profile import validate
 
+
 def python_executable():
     venv = os.path.join(BASE, ".venv", "bin", "python")
     return venv if os.path.exists(venv) else sys.executable
 
 
 ROOT_ACTIONS = {"monitor-add", "monitor-up", "selftest", "sweep",
-                "sniff-wifi", "sniff-lan", "creds", "poison", "sniff-all"}
+                "sniff-wifi", "sniff-lan", "creds", "poison", "sniff-all",
+                "hosts", "creds-list", "cpe"}
 
 ACTIONS = ("init", "status", "monitor-add", "monitor-up", "selftest",
            "sweep", "sniff-wifi", "sniff-lan", "creds", "poison", "sniff-all",
-           "sector", "recover", "replay", "export", "crack", "report")
+           "hosts", "creds-list", "cpe", "sector", "recover", "replay",
+           "export", "crack", "report")
 
 
 @dataclass
@@ -40,15 +43,19 @@ class GuiState:
     max_items: int = 0
     wifi_iface: str = "wlan0"
     sweep_vantage: str = "auto"
+    sweep_interval: int = 10
     matches: str = ""
     providers: str = ""
+    roles: str = ""
     no_third_party: bool = False
     as_json: bool = False
     run_id: str = ""
     hashcat_path: str = ""
     potfile: str = ""
+    wordlist: str = ""
     pcap: str = ""
     ssid: str = ""
+    creds_host: str = ""
 
 
 def _split(value):
@@ -102,15 +109,41 @@ def build_command(action, st, python=None):
                 "--wifi-iface", st.wifi_iface or "wlan0",
                 "--vantage-type", st.sweep_vantage,
                 "--profile", st.profile,
+                "--interval", str(max(2, st.sweep_interval or 10)),
                 "--seconds", str(st.seconds or 900)]
         for match in _split(st.matches):
             args += ["--match", match]
         for provider in _split(st.providers):
             args += ["--provider", provider]
+        for role in _split(st.roles):
+            args += ["--role", role]
         if st.no_third_party:
             args.append("--no-third-party")
         if st.as_json:
             args.append("--json")
+        return args + _db(st)
+
+    if action == "hosts":
+        args = [python, "-m", "redosint", "hosts"]
+        for role in _split(st.roles):
+            args += ["--role", role]
+        if st.as_json:
+            args.append("--json")
+        return args + _db(st)
+
+    if action == "creds-list":
+        args = [python, "-m", "redosint", "creds-list"]
+        if st.creds_host.strip():
+            args += ["--host", st.creds_host.strip()]
+        if st.show_secrets:
+            args.append("--show-secrets")
+        return args + _db(st)
+
+    if action == "cpe":
+        args = [python, "-m", "redosint", "cpe",
+                "--profile", st.profile]
+        if st.creds_host.strip():
+            args += ["--host", st.creds_host.strip()]
         return args + _db(st)
 
     if action == "replay":
@@ -131,6 +164,8 @@ def build_command(action, st, python=None):
                 args += ["--hashcat", st.hashcat_path.strip()]
             if st.potfile.strip():
                 args += ["--potfile", st.potfile.strip()]
+            if st.wordlist.strip():
+                args += ["--wordlist", st.wordlist.strip()]
         return args + _db(st)
 
     if action == "sector":

@@ -21,7 +21,7 @@ def _print_state(st):
     print()
     print(f"  perfil={st.profile}  vantage={st.vantage}  "
           f"iface={st.iface}  mon={st.mon}")
-    print(f"  db={st.db}")
+    print(f"  db={st.db}  roles={st.roles or '(todos)'}")
     print()
 
 
@@ -56,7 +56,7 @@ def main():
         ("5", "selftest", "Selftest (monitor/radiotap/emisión)"),
         ("6", "sniff-wifi", "Sniff WiFi"),
         ("7", "sniff-lan", "Sniff LAN"),
-        ("8", "creds", "Credenciales"),
+        ("8", "creds", "Capturar credenciales"),
         ("9", "poison", "Poison (solo shadow/operator)"),
         ("10", "sniff-all", "Sniff todo"),
         ("11", "sector", "Sector OSINT"),
@@ -66,6 +66,9 @@ def main():
         ("18", "export", "Exportar hashcat 22000/5500"),
         ("19", "crack", "Crackear con hashcat"),
         ("20", "replay", "Replay de un pcap"),
+        ("21", "hosts", "Ver nodos identificados"),
+        ("22", "creds-list", "Ver credenciales capturadas"),
+        ("23", "cpe", "Auditar módem/CPE (activo)"),
     ]
 
     while True:
@@ -113,6 +116,7 @@ def main():
         elif action == "sweep":
             st.sweep_vantage = _ask("Vantage barrido (auto|air|wire|both)", st.sweep_vantage)
             st.wifi_iface = _ask("WiFi iface", st.wifi_iface)
+            st.roles = _ask("Filtrar rol (vacío = todos)", st.roles)
             st.matches = _ask("Match regex (coma)", st.matches)
             st.providers = _ask("Provider regex (coma)", st.providers)
             raw = _ask("Segundos (900 = 15 min)", str(st.seconds or 900))
@@ -120,6 +124,13 @@ def main():
                 st.seconds = int(raw)
             except ValueError:
                 st.seconds = 900
+        elif action == "hosts":
+            st.roles = _ask("Filtrar rol (vacío = todos)", st.roles)
+        elif action == "creds-list":
+            st.creds_host = _ask("Host (vacío = todos)", st.creds_host)
+            st.show_secrets = _ask("¿Mostrar claves? (s/N)", "n").lower().startswith("s")
+        elif action == "cpe":
+            st.creds_host = _ask("Host (vacío = gateway y CPE detectados)", st.creds_host)
         elif action == "replay":
             st.pcap = _ask("Pcap", st.pcap)
             st.ssid = _ask("SSID (vacío = no sembrar)", st.ssid)

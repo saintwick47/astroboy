@@ -4,6 +4,7 @@ import stat
 import threading
 from datetime import datetime
 
+from . import ownership
 from .util import harden_dir
 
 _local = threading.local()
@@ -81,10 +82,6 @@ def _migrate_2(c):
                          ("first_ts", "TEXT"), ("last_ts", "TEXT")):
         _add_column(c, "creds", column, decl)
 
-    # Huella y primera/ultima vez para filas existentes.
-    # SMB NO se huella aca: la respuesta NTLM cambia en cada autenticacion
-    # (challenge rotativo). Hacerlo por (proto,host) fusionaria usuarios
-    # distintos. La migracion 3 lo resuelve por (host,user,domain).
     rows = c.execute("SELECT id,proto,host,username,password,hashval,ts FROM creds").fetchall()
     for row in rows:
         fingerprint = None
@@ -97,7 +94,6 @@ def _migrate_2(c):
                      first_ts=COALESCE(first_ts, ts), last_ts=COALESCE(last_ts, ts),
                      hits=COALESCE(hits, 1) WHERE id=?""", (fingerprint, row["id"]))
 
-    # Colapsa duplicados conservando el id mas viejo y sumando hits.
     c.execute("""UPDATE creds SET
                  hits=(SELECT COUNT(*) FROM creds c2 WHERE c2.fp=creds.fp),
                  first_ts=(SELECT MIN(ts) FROM creds c2 WHERE c2.fp=creds.fp),
@@ -108,7 +104,6 @@ def _migrate_2(c):
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_creds_fp ON creds(fp)")
 
     _rebuild_probes(c)
-
 
 
 def _migrate_3(c):
@@ -153,7 +148,6 @@ def _migrate_3(c):
                      nt_response=? WHERE id=?""",
                   (fpv, key, nt_user, nt_domain, nt_resp, row["id"]))
 
-    # Colapsa por fp conservando evidencia de la primera y hash de la ultima.
     groups = {}
     for row in c.execute("SELECT id, fp FROM creds WHERE fp IS NOT NULL").fetchall():
         groups.setdefault(row["fp"], []).append(row["id"])
@@ -186,7 +180,6 @@ def _migrate_3(c):
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_creds_fp ON creds(fp)")
 
 
-
 def _migrate_4(c):
     """Perfil/vantage por corrida y columnas reservadas para Fase 1/2."""
     for column in ("profile", "vantage_type"):
@@ -196,7 +189,6 @@ def _migrate_4(c):
             _add_column(c, table, column, "TEXT")
     for column in ("pmkid", "eapol_hash", "mschap", "vantage", "evidence_ts"):
         _add_column(c, "creds", column, "TEXT")
-
 
 
 WIFI_CRED_SCHEMA = [
@@ -228,6 +220,15 @@ def _migrate_5(c):
         _drop_column(c, "creds", column)
 
 
+def _migrate_6(c):
+    """Rol, modelo y banner de los hosts: identifica gateway y CPE."""
+    for column, decl in (("role", "TEXT"), ("role_src", "TEXT"),
+                         ("model", "TEXT"), ("vendor", "TEXT"),
+                         ("http_title", "TEXT"), ("ports", "TEXT")):
+        _add_column(c, "hosts", column, decl)
+    c.execute("CREATE INDEX IF NOT EXISTS idx_hosts_role ON hosts(role)")
+
+
 # Cada migracion es (version, funcion). Se aplican en orden y solo una vez.
 # Regla: nunca editar una migracion ya publicada; agregar la siguiente.
 MIGRATIONS = [
@@ -236,6 +237,7 @@ MIGRATIONS = [
     (3, _migrate_3),
     (4, _migrate_4),
     (5, _migrate_5),
+    (6, _migrate_6),
 ]
 
 
@@ -244,12 +246,11 @@ def schema_version(c):
 
 
 def migrate(c):
-    # Chequeo barato fuera del lock; la version se relee DENTRO de la transaccion.
     if not any(version > schema_version(c) for version, _ in MIGRATIONS):
         return schema_version(c)
     c.execute("BEGIN IMMEDIATE")
     try:
-        current = schema_version(c)          # releer bajo el lock de escritura
+        current = schema_version(c)
         for version, fn in MIGRATIONS:
             if version > current:
                 fn(c)
@@ -291,24 +292,29 @@ def conn(path, tag=None):
         c.commit()
         for suffix in ("", "-wal", "-shm"):
             _chmod_private(db_path + suffix)
+        ownership.give_back_db(db_path)
         cache[key] = c
     return c
 
 
 def close(path=None):
-    """Cierra la conexion del hilo actual (o todas si path es None)."""
+    """Cierra la conexion del hilo actual (o todas si path es None).
+
+    Devuelve la propiedad de la DB y sus sidecars al usuario real.
+    """
     cache = getattr(_local, "conns", None) or {}
     if path is None:
         items = list(cache.items())
     else:
         items = [(os.path.abspath(path), cache.get(os.path.abspath(path)))]
-    for _k, c in items:
+    for k, c in items:
         if c is not None:
             try:
                 c.commit()
                 c.close()
             except Exception:
                 pass
+            ownership.give_back_db(k.split("|", 1)[0])
     for k, _c in items:
         cache.pop(k, None)
 

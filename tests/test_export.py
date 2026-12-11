@@ -13,7 +13,8 @@ from redosint.modules import hashcat_export
 PMKID = "WPA*01*" + "c" * 32 + "*AABBCCDDEEFF*112233445566*436f6f70***01"
 EAPOL = ("WPA*02*" + "a" * 32 + "*AABBCCDDEEFF*112233445566*436f6f70*" +
          "b" * 64 + "*" + "00" * 100 + "*00")
-MSCHAP = "juan::::" + "d" * 48 + ":" + "e" * 16
+# challenge 8 bytes (16 hex) + response 24 bytes (48 hex), como espera hashcat 5500
+MSCHAP = "juan::::" + "d" * 16 + ":" + "e" * 48
 
 
 class TestExport(unittest.TestCase):
@@ -26,9 +27,9 @@ class TestExport(unittest.TestCase):
             ("pmkid", PMKID, 22000, 1, "c" * 32),
             ("eapol", EAPOL, 22000, 1, None),
             ("mschap", MSCHAP, 5500, 1, None),
-            ("pmkid", PMKID, 22000, 1, "d" * 32),   # misma linea, otro pmkid
-            ("eapol", "WPA*02*short", 22000, 1, None),  # invalido
-            ("pmkid", PMKID, 22000, 2, "e" * 32),   # otro run
+            ("pmkid", PMKID, 22000, 1, "d" * 32),
+            ("eapol", "WPA*02*short", 22000, 1, None),
+            ("pmkid", PMKID, 22000, 2, "e" * 32),
         ]
         for kind, line, mode, run_id, pmkid in rows:
             c.execute("""INSERT INTO wifi_cred(kind,bssid,sta,pmkid,line,
@@ -47,7 +48,7 @@ class TestExport(unittest.TestCase):
         self.assertIn(5500, res["paths"])
         with open(res["paths"][22000]) as fh:
             lines = fh.read().splitlines()
-        self.assertEqual(len(lines), 2)                 # PMKID + EAPOL, duplicado fuera
+        self.assertEqual(len(lines), 2)
         self.assertTrue(any(line.startswith("WPA*01") for line in lines))
         self.assertTrue(any(line.startswith("WPA*02") for line in lines))
         with open(res["paths"][5500]) as fh:
@@ -62,6 +63,12 @@ class TestExport(unittest.TestCase):
         self.assertNotIn(5500, res["paths"])
         with open(res["paths"][22000]) as fh:
             self.assertEqual(fh.read().count("WPA*01"), 1)
+
+    def test_validacion_5500(self):
+        self.assertTrue(hashcat_export._valid_5500(MSCHAP))
+        self.assertFalse(hashcat_export._valid_5500("juan::::" + "d" * 48 + ":" + "e" * 16))
+        self.assertFalse(hashcat_export._valid_5500("juan::::" + "d" * 16))
+        self.assertFalse(hashcat_export._valid_5500("juan::::" + "z" * 16 + ":" + "e" * 47))
 
     def test_crack_sin_hashcat(self):
         cfg, _out = self._ctx()
