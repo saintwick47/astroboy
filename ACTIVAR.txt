@@ -1,0 +1,35 @@
+# ACTIVAR EL ENTORNO
+
+Abrí una terminal y ejecutá:
+
+    cd /ruta/redosint
+    source .venv/bin/activate
+
+El prompt pasa a mostrar `(.venv)`. Para salir:
+
+    deactivate
+
+Para abrir la ventana y elegir desde ahí:
+
+    redosint
+
+Comandos útiles una vez activado:
+
+    python -m redosint --help
+    python -m redosint status
+    redosint --help          # mismo entrypoint, instalado en el venv
+
+Ruta del intérprete del venv (si no querés activar nada):
+
+    /ruta/redosint/.venv/bin/python -m redosint --help
+
+Los errores y el detalle de ejecución quedan en:
+
+    logs/redosint.log
+
+Para verlo en vivo:
+
+    tail -f logs/redosint.log
+
+Nota: no hace falta `sudo` para `init`, `status`, `sector`, `recover` ni `report`.
+Sí hace falta para `monitor-add`, `monitor-up`, `sniff-*` y `poison` (raw sockets).

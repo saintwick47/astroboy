@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "redosint"
+version = "1.1.0"
+description = "Auditoria pasiva de redes + OSINT de sector para pentesting autorizado"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "Uso autorizado unicamente"}
+dependencies = [
+    "scapy>=2.5.0",
+    "cryptography>=42.0.0",
+    "requests>=2.31.0",
+    "dnspython>=2.6.0",
+]
+
+[project.scripts]
+redosint = "redosint.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["redosint*"]

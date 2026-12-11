@@ -1,0 +1,185 @@
+"""Puerta unica de emision y sesion GHOST.
+
+Ningun modulo emite con send/sendp directo: todo pasa por netguard.tx().
+GHOST (default) no permite emitir. SHADOW y OPERATOR lo habilitan con flag.
+"""
+
+import atexit
+import contextlib
+import logging
+import os
+import random
+import re
+import signal
+import subprocess
+
+from . import util
+from .profile import Profile, validate
+
+log = logging.getLogger("redosint.netguard")
+
+_restore_stack = []
+_atexit_registered = False
+_old_handlers = {}
+
+
+class GhostViolation(RuntimeError):
+    """Se intento emitir bajo un perfil que no lo permite."""
+
+
+class GhostDegraded(RuntimeError):
+    """No se pudo garantizar cero emision (wpa_supplicant, root, MAC, txpower)."""
+
+
+def tx(pkt, iface=None, profile="ghost", l2=True, verbose=0):
+    """Unica salida al aire. Lanza GhostViolation si el perfil no permite TX."""
+    p = Profile.parse(profile)
+    if not p.can_tx:
+        raise GhostViolation(f"perfil {p.value}: emision prohibida")
+    if l2:
+        from scapy.all import sendp
+        return sendp(pkt, iface=iface, verbose=verbose)
+    from scapy.all import send
+    return send(pkt, iface=iface, verbose=verbose)
+
+
+def _run(cmd, check=True):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except FileNotFoundError as exc:
+        if check:
+            raise GhostDegraded(f"falta {cmd[0]}") from exc
+        return 127, "", str(exc)
+    if check and p.returncode != 0:
+        raise GhostDegraded(f"{' '.join(cmd)}: {p.stderr.strip() or p.returncode}")
+    return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+
+def _iface_mac(iface):
+    return util.iface_mac(iface)
+
+
+def _read_txpower(iface):
+    rc, out, _ = _run(["iw", "dev", iface, "info"], check=False)
+    if rc != 0:
+        return None
+    m = re.search(r"txpower\s+([\d.]+)\s+dBm", out)
+    return m.group(1) if m else None
+
+
+def _wpa_units(iface):
+    units = []
+    for unit in ("wpa_supplicant", f"wpa_supplicant@{iface}"):
+        rc, _, _ = _run(["systemctl", "is-active", unit], check=False)
+        if rc == 0:
+            units.append(unit)
+    if not units:
+        # Si hay un wpa_supplicant suelto no podemos garantizar cero emision.
+        rc, _, _ = _run(["pgrep", "-x", "wpa_supplicant"], check=False)
+        if rc == 0:
+            raise GhostDegraded("wpa_supplicant activo sin unidad systemd identificable")
+    return units
+
+
+def _capture_state(iface):
+    mac = _iface_mac(iface)
+    if not mac:
+        raise GhostDegraded(f"no se pudo leer la MAC de {iface}")
+    return {"iface": iface, "mac": mac, "txpower": _read_txpower(iface),
+            "wpa": _wpa_units(iface)}
+
+
+def _apply_state(state):
+    iface = state["iface"]
+    new_mac = "02:00:00:%02x:%02x:%02x" % tuple(random.randrange(256) for _ in range(3))
+    state["applied"] = True
+    _run(["ip", "link", "set", "dev", iface, "down"])
+    _run(["ip", "link", "set", "dev", iface, "address", new_mac])
+    _run(["ip", "link", "set", "dev", iface, "up"])
+    _run(["iw", "dev", iface, "set", "txpower", "fixed", "100"])
+    for unit in state["wpa"]:
+        _run(["systemctl", "stop", unit])
+
+
+def _restore_state(state):
+    if not state.get("applied"):
+        return
+    iface = state["iface"]
+    try:
+        _run(["ip", "link", "set", "dev", iface, "down"], check=False)
+        _run(["ip", "link", "set", "dev", iface, "address", state["mac"]], check=False)
+        _run(["ip", "link", "set", "dev", iface, "up"], check=False)
+        original_tp = state.get("txpower")
+        if original_tp:
+            _run(["iw", "dev", iface, "set", "txpower", "fixed",
+                  str(int(float(original_tp) * 100))], check=False)
+        else:
+            _run(["iw", "dev", iface, "set", "txpower", "auto"], check=False)
+        for unit in state["wpa"]:
+            _run(["systemctl", "start", unit], check=False)
+    except Exception:
+        log.debug("restauracion GHOST incompleta", exc_info=True)
+    state["applied"] = False
+
+
+def _restore_all():
+    for state in list(_restore_stack):
+        _restore_state(state)
+
+
+def _install_handlers():
+    global _old_handlers
+    def handler(signum, frame):
+        _restore_all()
+        old = _old_handlers.get(signum)
+        if callable(old) and old not in (signal.SIG_DFL, signal.SIG_IGN):
+            old(signum, frame)
+        else:
+            raise SystemExit(128 + signum)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        _old_handlers[sig] = signal.getsignal(sig)
+        signal.signal(sig, handler)
+    return dict(_old_handlers)
+
+
+def _restore_handlers(saved):
+    for sig, old in saved.items():
+        try:
+            signal.signal(sig, old)
+        except (ValueError, OSError):
+            pass
+    _old_handlers.clear()
+
+
+@contextlib.contextmanager
+def session(profile, vantage, iface, mon=None):
+    """Sesion GHOST: MAC aleatoria, txpower bajo y wpa_supplicant abajo en air.
+
+    Se restaura en salida normal, excepcion, atexit y SIGINT/SIGTERM. Si algo
+    falla se lanza GhostDegraded y el llamador debe marcar la corrida como
+    ghost-degraded (no como GHOST).
+    """
+    p, v = validate(profile, vantage)
+    if p != Profile.GHOST or v != "air":
+        yield None
+        return
+    if os.geteuid() != 0:
+        raise GhostDegraded("GHOST air requiere root")
+
+    state = _capture_state(iface)
+    _restore_stack.append(state)
+    global _atexit_registered
+    if not _atexit_registered:
+        atexit.register(_restore_all)
+        _atexit_registered = True
+    saved_handlers = _install_handlers()
+    try:
+        _apply_state(state)
+        yield state
+    finally:
+        _restore_state(state)
+        try:
+            _restore_stack.remove(state)
+        except ValueError:
+            pass
+        _restore_handlers(saved_handlers)

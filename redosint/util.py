@@ -1,0 +1,212 @@
+import json
+import math
+import os
+import random
+import re
+import shutil
+import subprocess
+import time
+
+from .config import BASE
+
+MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
+
+_vendor_cache = {}
+
+# Directorios compartidos: nunca se les cambia el modo.
+SHARED_PREFIXES = ("/proc", "/sys", "/dev", "/run", "/tmp", "/var/tmp",
+                   "/usr", "/etc", "/var", "/boot", "/opt", "/srv",
+                   "/mnt", "/media")
+
+
+def harden_dir(path, mode=0o700):
+    """Endurece un directorio privado; no toca padres compartidos.
+
+    Denylista por realpath: /tmp, /var/tmp, /dev/shm, /run, /home (y homes
+    ajenos), /root, /usr, /etc, /var, /boot, /opt, /srv, /mnt, /media y /.
+    """
+    if not path:
+        return
+    real = os.path.realpath(path)
+    home = os.path.realpath(os.path.expanduser("~"))
+    project = os.path.realpath(BASE)
+    if real in ("/", home, project) or real in ("/home", "/root"):
+        return
+    if os.path.dirname(real) in ("/home", "/root"):
+        return
+    if any(real == p or real.startswith(p + "/") for p in SHARED_PREFIXES):
+        return
+    if not os.path.isdir(real):
+        os.makedirs(real, mode=mode)
+    try:
+        os.chmod(real, mode)
+    except OSError:
+        pass
+
+
+def ts():
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def norm_mac(m):
+    if not m:
+        return None
+    if isinstance(m, bytes):
+        m = m.decode("ascii", "ignore")
+    m = str(m).lower().replace("-", ":")
+    return m if MAC_RE.match(m) else None
+
+
+def jitter(lo, hi):
+    time.sleep(random.uniform(lo, hi))
+
+
+def vendor(mac):
+    if not mac:
+        return "desconocido"
+    if mac in _vendor_cache:
+        return _vendor_cache[mac]
+    try:
+        from scapy.all import conf
+        name = conf.manufdb._get_manuf(mac) or "desconocido"
+    except Exception:
+        name = "desconocido"
+    _vendor_cache[mac] = name
+    return name
+
+
+def haversine(lat1, lon1, lat2, lon2):
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def bbox(lat, lon, km):
+    dlat = km / 111.0
+    dlon = km / (111.0 * max(0.01, math.cos(math.radians(lat))))
+    return lat - dlat, lat + dlat, lon - dlon, lon + dlon
+
+
+def freq_to_channel(freq):
+    """Convierte frecuencia (MHz) a numero de canal. RadioTap.Channel trae MHz."""
+    try:
+        f = int(freq)
+    except (TypeError, ValueError):
+        return None
+    if f == 2484:
+        return 14
+    if 2412 <= f <= 2472:
+        return (f - 2407) // 5
+    if 5000 <= f <= 5900:
+        return (f - 5000) // 5
+    if 5955 <= f <= 7115:
+        return (f - 5950) // 5
+    return None
+
+
+def run(cmd, check=False):
+    """Ejecuta una lista de argumentos (sin shell) y devuelve (rc, stdout, stderr)."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        raise RuntimeError(f"comando no encontrado: {cmd[0]}")
+    if check and p.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd)}: {p.stderr.strip() or p.returncode}")
+    return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+
+def _need(cmd):
+    if shutil.which(cmd) is None:
+        raise RuntimeError(f"falta el binario '{cmd}' (instalalo con el gestor de paquetes)")
+
+
+def iface_exists(iface):
+    return os.path.exists(os.path.join("/sys/class/net", iface))
+
+
+def iface_mac(iface):
+    try:
+        with open(os.path.join("/sys/class/net", iface, "address")) as fh:
+            return norm_mac(fh.read().strip())
+    except OSError:
+        return None
+
+
+def iface_ipv4(iface):
+    rc, out, _ = run(["ip", "-4", "-o", "addr", "show", "dev", iface])
+    if rc != 0:
+        return None
+    m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/", out)
+    return m.group(1) if m else None
+
+
+def monitor_up(iface):
+    _need("iw")
+    if not iface_exists(iface):
+        raise RuntimeError(f"no existe la interfaz {iface}")
+    run(["ip", "link", "set", iface, "down"], check=True)
+    run(["iw", "dev", iface, "set", "type", "monitor"], check=True)
+    run(["ip", "link", "set", iface, "up"], check=True)
+    return iface
+
+
+def monitor_add(phy_iface, mon="mon0"):
+    _need("iw")
+    if not iface_exists(phy_iface):
+        raise RuntimeError(f"no existe la interfaz {phy_iface}")
+    rc, out, err = run(["iw", "dev", phy_iface, "info"])
+    m = re.search(r"wiphy\s+(\d+)", out)
+    if not m:
+        raise RuntimeError(f"no se pudo obtener el phy de {phy_iface}: {err or out}")
+    phy = m.group(1)
+    if iface_exists(mon):
+        raise RuntimeError(f"la interfaz {mon} ya existe; elegi otro nombre con --mon")
+    run(["iw", "phy", f"phy{phy}", "interface", "add", mon, "type", "monitor"], check=True)
+    run(["ip", "link", "set", mon, "up"], check=True)
+    mac = "02:00:00:%02x:%02x:%02x" % (random.randrange(256), random.randrange(256), random.randrange(256))
+    run(["ip", "link", "set", mon, "address", mac], check=True)
+    return mon
+
+
+def set_channel(mon, ch):
+    run(["iw", "dev", mon, "set", "channel", str(ch)], check=True)
+
+
+def parse_channels(spec):
+    """'1-14,36,40-48' -> [1..14, 36, 40..48] (sin duplicados, en orden)."""
+    out = []
+    for part in str(spec).split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo, hi = part.split("-", 1)
+            out.extend(range(int(lo), int(hi) + 1))
+        else:
+            out.append(int(part))
+    seen = set()
+    return [c for c in out if not (c in seen or seen.add(c))]
+
+
+def ascii_safe(b):
+    try:
+        return b.decode("utf-8", "replace")
+    except Exception:
+        return repr(b)
+
+
+def load_json(p, default=None):
+    try:
+        with open(p) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def save_json(p, obj):
+    os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+    with open(p, "w") as f:
+        json.dump(obj, f, indent=2, ensure_ascii=False)

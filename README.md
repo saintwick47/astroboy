@@ -1,0 +1,255 @@
+# redosint
+
+Auditoría pasiva de redes + OSINT de sector para pentesting autorizado.
+
+## Un solo comando
+
+Con el venv activado:
+
+    redosint
+    # o también
+    python -m redosint
+
+Abre la ventana y desde ahí elegís qué hacer. No hace falta recordar subcomandos.
+
+## Capas
+
+| Capa | Función |
+|---|---|
+| `sniff-wifi` | Modo monitor: beacons, probe requests (PNL), identidades EAP. Cero paquetes emitidos. |
+| `sniff-lan`  | mDNS/LLMNR/NBNS/DHCP/SSDP/ARP/CDP: inventario de hosts sin escanear. |
+| `sweep`      | Barrido pasivo con auto (wire/air/both), 15 min por defecto: nodos rankeados y candidatos. |
+| `replay`     | Relee un pcap por los parsers EAPOL/MSCHAPv2; opcional `--ssid` para sembrar el BSSID. |
+| `creds`      | Credenciales en claro de protocolos legados + NTLMSSP (Type 2/3). Deduplica por identidad. |
+| `poison`     | (activo, opt-in) LLMNR/NBNS para forzar NetNTLMv2. Solo con `--profile shadow` u `operator`. |
+| `sector`     | ASN → prefijos → dominios → certificados → emails, filtrado por radio. |
+| `recover`    | Drena la cola OSINT con backoff, deduplicación y modo sin terceros. |
+| `report`     | HTML + JSON + CSV, con `hits` y marcas de tiempo. Secretos solo con `--show-secrets`. |
+
+## Requisitos
+
+- Python 3.10+ (probado en 3.14.10)
+- Dependencias Python: `scapy`, `cryptography`, `requests`, `dnspython` (las instala el venv)
+- Binarios del sistema: `iw`, `iproute2`, `aircrack-ng`, `tcpdump`, `libpcap`
+- Root solo para modo monitor/captura (raw sockets)
+
+## Instalación
+
+    bash scripts/install.sh
+    source .venv/bin/activate
+
+El instalador crea `.venv/` dentro del proyecto e instala el paquete en modo editable,
+así que `python -m redosint` funciona desde cualquier carpeta.
+No usa `sudo`; los binarios del sistema se instalan aparte (el script imprime el comando).
+
+## Interfaz
+
+- `python -m redosint` **sin argumentos**: abre la ventana si hay
+  `DISPLAY`/`WAYLAND_DISPLAY` y Tkinter; si no, el menú de texto.
+- `python -m redosint gui`: ventana explícita.
+- `python -m redosint menu`: menú de texto explícito.
+
+La ventana tiene un solo botón **Barrido**, con vantage `auto`: elige LAN si no
+hay monitor y WiFi si hay radio. La ventana permite elegir perfil, vantage, interfaz, monitor, DB, canales y
+ejecutar init, estado, monitor, selftest, barrido, sniff-*, poison, sector,
+recover, replay, export, crack, barrido LAN e informe. Las acciones que necesitan root usan
+`pkexec` (GUI) o `sudo` (menú).
+
+## Uso por CLI (opcional)
+
+    python -m redosint init
+
+    # monitor (root)
+    sudo .venv/bin/python -m redosint monitor-add wlan0 --mon mon0
+
+    # captura pasiva, sin emitir nada (root)
+    sudo .venv/bin/python -m redosint sniff-all --iface wlan0 --mon mon0 --no-local-tx
+
+    # barrido automático: elige LAN si no hay monitor, WiFi si hay radio
+    sudo .venv/bin/python -m redosint sweep --seconds 900
+
+    # LAN sin WiFi: sniff-all sigue el vantage wire
+    sudo .venv/bin/python -m redosint sniff-all --iface enp6s0 \
+        --vantage-type wire --seconds 900
+
+    # barrido LAN puro, sin monitor
+    sudo .venv/bin/python -m redosint sweep --iface enp6s0 \
+        --vantage-type wire --seconds 900
+
+    # barrido pasivo 15 min, ambos vantages (wire eth0 + monitor mon0)
+    sudo .venv/bin/python -m redosint sweep --iface eth0 --mon mon0 \
+        --wifi-iface wlan0 --seconds 900 \
+        --match 'coop|192\.168\.1\.' --provider 'Cooperativa'
+
+    # OSINT de sector
+    python -m redosint sector --name "Cooperativa X" --domain coopx.com.ar \
+        --lat -34.60 --lon -58.38 --radius 15
+
+    # drenar cola (rate en req/s, max de ítems)
+    python -m redosint recover --rate 0.7 --max 200
+
+    # corpus offline
+    python -m redosint replay --pcap /tmp/lab.pcap --ssid LabNet --db /tmp/lab.db
+
+    # material WPA (PMKID/EAPOL/MSCHAP) a hashcat
+    python -m redosint export --run 1
+    python -m redosint crack  --run 1
+
+    # informes
+    python -m redosint report --out informes
+    python -m redosint report --show-secrets   # descifra usuario/contraseña/hash
+
+    python -m redosint status
+
+### Flags
+
+- `sniff-wifi`/`sniff-all` escuchan WiFi en `--mon` (por defecto `mon0`); `--iface` es
+  para LAN/credenciales. `sniff-wifi --iface mon0` NO es correcto: usá `--mon mon0`.
+- `--no-local-tx`: no emite en la LAN (omite `poison`). Es lo que ve el objetivo.
+- `--no-third-party`: no consulta APIs HTTP de terceros (crt.sh, RDAP, InternetDB,
+  mylnikov); el DNS se mantiene. En `sector`, el ASN sale solo de Team Cymru y no hay
+  geolocalización de BSSID; en `recover`, los ítems se marcan `skip` sin reintentar.
+- `--paranoid`: alias deprecado de `--no-local-tx --no-third-party`.
+- `poison` es el único módulo que emite paquetes. `sniff-all` sin `--no-local-tx` lo
+  incluye y lo avisa en pantalla.
+
+## Perfiles
+
+GHOST es el perfil por defecto: **cero emisión**. Ningún módulo puede emitir sin
+pasar por `netguard.tx()`.
+
+| Perfil | TX | Uso |
+|---|---|---|
+| `ghost` (default) | No | Captura pasiva; poison ni se inicia |
+| `shadow` | Sí | Poison LLMNR/NBNS con `--profile shadow` |
+| `operator` | Sí | Reservado para gemelo/deauth (Fase 6) |
+
+`--vantage-type air` usa monitor mode; `--vantage-type wire` asume espejo/SPAN o hub,
+donde no hay radio que silenciar. En `air`, GHOST baja `wpa_supplicant`, fija txpower
+bajo y rota la MAC; restaura todo al salir, con `atexit` y `SIGINT`/`SIGTERM`. Si no
+puede garantizar cero emisión, la corrida se reporta como `ghost-degraded`.
+
+    # validar la NIC antes de confiar en GHOST
+    sudo .venv/bin/python -m redosint selftest --iface mon0 --seconds 10
+
+    # captura GHOST (default)
+    sudo .venv/bin/python -m redosint sniff-all --iface wlan0 --mon mon0
+
+    # poison explícito: deja de ser GHOST
+    sudo .venv/bin/python -m redosint sniff-all --profile shadow --vantage-type wire
+
+## Deduplicación y evidencia
+
+`creds` no acumula una fila por cada paquete. Cada credencial tiene una huella
+`fp` (HMAC-SHA256 con la clave local) y se actualiza en el lugar:
+
+| Columna | Uso |
+|---|---|
+| `hits` | Cantidad de veces vista |
+| `first_ts` / `last_ts` | Primera y última ocurrencia |
+| `pcap_file` / `frame_no` | Evidencia de la **primera** ocurrencia (reservadas) |
+| `key_id` | Clave con la que se calculó la huella (detecta rotaciones) |
+| `nt_user` / `nt_domain` | Identidad NTLM (cifrada) |
+| `challenge` / `nt_response` | Challenge del Type 2 y respuesta del Type 3 |
+| `hashval` | Línea `user::domain:challenge:ntresponse` (cifrada) |
+
+La huella es `(host, user, domain)` para NTLM y `(proto, host, user, password)` para
+texto. En NTLM, `hashval`/`challenge` son **last-wins** (solo la última autenticación
+es crackeable); `pcap_file`/`frame_no` son **first-wins**. Si la DB se abre con otra
+clave, las filas no se pueden descifrar y quedan con `fp = NULL` (no se fusionan).
+
+`probes` usa `UNIQUE(mac, ssid)` con `hits`, `first_ts` y `last_ts`.
+`bssid` y `eap` también tienen `pcap_file`/`frame_no` reservadas.
+El rollup conserva la procedencia: no borra de dónde salió el dato.
+
+## Logs
+
+Todo queda en `logs/redosint.log`, en nivel DEBUG, con timestamp, pid, hilo,
+archivo:línea, función y traceback completo si hay excepción. Rota a los
+5 MB y conserva 5 archivos.
+
+- `REDOSINT_LOG_FILE=/ruta/otro.log` cambia el archivo.
+- `REDOSINT_CONSOLE_LEVEL=DEBUG` muestra también el detalle en la terminal.
+- En la GUI, **Ver log** abre el archivo desde la ventana.
+
+## Material WPA (Fase 1)
+
+El material de WPA/802.1X vive en `wifi_cred`, no en `creds`:
+
+- `pmkid`: `UNIQUE(pmkid)`.
+- `eapol`: `UNIQUE(bssid, sta, ap_nonce, replay)`.
+- `mschap`: `UNIQUE(bssid, sta, username)`.
+
+`line` puede quedar NULL si falta el ESSID; se encola la resolución del BSSID
+en lugar de inventar una línea. El parser EAPOL y MSCHAPv2 están cubiertos por tests con tramas sintéticas
+y recorte de FCS. `sniff-wifi` los arranca junto con `wifi_passive`.
+
+## Esquema y migraciones
+
+La base usa `PRAGMA user_version` y migraciones secuenciales en `redosint/db.py`:
+
+| Versión | Contenido |
+|---|---|
+| 1 | Esquema base |
+| 2 | Dedupe/rollup y columnas de evidencia |
+| 3 | Identidad NTLM, `key_id`, `challenge`/`nt_response` |
+| 4 | `profile`/`vantage_type` y columnas reservadas de Fase 1/2 |
+| 5 | `wifi_cred`: PMKID/EAPOL/MSCHAP con dedupe y `run_id` |
+
+Al abrir la DB se aplican las migraciones pendientes. Regla: **no editar una migración
+publicada**; agregar la siguiente. Antes de abrir una DB de producción con una versión
+nueva, hacé backup del archivo.
+
+## Tests
+
+    python -m unittest discover -s tests
+
+Cubren flags, migraciones (incluida la ventana de crash y concurrencia), dedupe,
+cifrado, NTLM Type 2/3, muestreo de prefijos, reporte, EAP, canal/frecuencia,
+probe response, mDNS/ARP, perfiles GHOST/SHADOW y construcción de paquetes
+LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 90 tests.
+
+## OPSEC
+
+- Modo monitor: no hay association ni auth.
+- Promiscuo en switch: solo broadcast/multicast salvo espejo de puerto.
+- Poisoning: detectable por latencia/duplicados; no deja logs en el AP.
+- MAC del monitor aleatoria; dwell de canal con jitter; UA rotativo; throttle por request.
+- GHOST (default) no emite; `--no-local-tx` es redundante con GHOST.
+- `--no-third-party` para no filtrar consultas a APIs.
+- `selftest` valida monitor, radiotap y que no haya frames propios.
+
+## Estructura
+
+    redosint/
+    ├── pyproject.toml
+    ├── requirements.txt
+    ├── README.md
+    ├── ACTIVAR.txt
+    ├── arranque.txt
+    ├── .gitignore
+    ├── scripts/{install.sh,run_all.sh}
+    ├── tools/mkpcap.py
+    ├── tests/{test_core.py,test_migrations.py,test_profile.py,test_commands.py,test_sweep.py,test_eapol.py,test_mschapv2.py,test_export.py,test_logsetup.py}
+    ├── redosint/            # paquete
+    │   ├── cli.py config.py db.py crypto.py util.py
+    │   ├── profile.py netguard.py selftest.py ntlm.py
+    │   ├── commands.py gui.py menu.py sweep.py replay.py logsetup.py
+    │   └── modules/
+    ├── data/                # runtime (gitignored)
+    ├── logs/                # log rotativo (gitignored)
+    └── informes/            # salida (gitignored)
+
+## Alcance de red
+
+- `sweep`/`sniff-lan` son pasivos: en un switch solo ven broadcast/multicast.
+- Para nodos silenciosos en tu LAN hace falta espejo/SPAN o un escaneo activo
+  autorizado, que no ejecuta GHOST.
+- No se escanea WAN/MAN ni redes de terceros: eso es reconocimiento activo y
+  requiere autorización escrita y un alcance de objetivos. Para el espacio
+  público usá `sector` (ASN/prefijos/dominios) sin escanear nodos.
+
+## Alcance
+
+Herramienta para auditorías con autorización explícita. El módulo `poison` y la captura
+de credenciales en claro solo deben usarse sobre redes propias o con permiso escrito.

@@ -1,0 +1,436 @@
+import argparse
+import contextlib
+import logging
+import json
+import os
+import signal
+import sys
+import time
+
+from . import crypto, db
+from .config import Cfg
+from .util import iface_exists, monitor_add, monitor_up, parse_channels
+
+__version__ = "1.1.0"
+log = logging.getLogger("redosint.cli")
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="redosint", description="Auditoria pasiva + OSINT de sector")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("init", help="crea la base y la clave")
+    s.add_argument("--db")
+    sub.add_parser("gui", help="interfaz de ventana (Tkinter)")
+    sub.add_parser("menu", help="menu de texto interactivo")
+
+    m = sub.add_parser("monitor-up", help="convierte una interfaz a modo monitor")
+    m.add_argument("iface")
+
+    m = sub.add_parser("monitor-add", help="crea una interfaz monitor sobre un phy")
+    m.add_argument("iface")
+    m.add_argument("--mon", default="mon0")
+
+    for name in ("sniff-wifi", "sniff-lan", "creds", "poison", "sniff-all"):
+        s = sub.add_parser(name)
+        s.add_argument("--iface", help="interfaz gestionada (LAN/creds); por defecto wlan0")
+        s.add_argument("--mon", help="interfaz monitor (wifi); por defecto mon0")
+        s.add_argument("--db")
+        s.add_argument("--channels", default="1-13", help="ej: 1-13,36,40-48")
+        s.add_argument("--profile", choices=("ghost", "shadow", "operator"), default=None,
+                       help="ghost (default, cero emision) | shadow | operator")
+        s.add_argument("--vantage-type", choices=("air", "wire"), default=None,
+                       help="air (monitor) | wire (espejo/hub)")
+        s.add_argument("--no-local-tx", action="store_true",
+                       help="no emitir en la LAN (omite poison)")
+        s.add_argument("--paranoid", action="store_true",
+                       help="[deprecado] equivale a --no-local-tx + --no-third-party")
+        s.add_argument("--seconds", type=int, default=0, help="duracion; 0 = hasta Ctrl-C")
+
+    s = sub.add_parser("sector")
+    s.add_argument("--name", required=True)
+    s.add_argument("--domain")
+    s.add_argument("--lat", type=float)
+    s.add_argument("--lon", type=float)
+    s.add_argument("--radius", dest="radius_km", type=float, default=None, help="radio en km")
+    s.add_argument("--db")
+    s.add_argument("--max-hosts-prefix", type=int, default=None)
+    s.add_argument("--no-third-party", action="store_true",
+                   help="no consultar APIs HTTP de terceros (DNS se mantiene)")
+    s.add_argument("--paranoid", action="store_true",
+                   help="[deprecado] equivale a --no-local-tx + --no-third-party")
+
+    s = sub.add_parser("recover")
+    s.add_argument("--db")
+    s.add_argument("--no-third-party", action="store_true",
+                   help="no consultar APIs HTTP de terceros (DNS se mantiene)")
+    s.add_argument("--paranoid", action="store_true",
+                   help="[deprecado] equivale a --no-local-tx + --no-third-party")
+    s.add_argument("--rate", dest="rate_rps", type=float, default=None)
+    s.add_argument("--max", dest="max_items", type=int, default=0)
+
+    s = sub.add_parser("report")
+    s.add_argument("--db")
+    s.add_argument("--out", default=None)
+    s.add_argument("--show-secrets", action="store_true")
+
+    s = sub.add_parser("replay")
+    s.add_argument("--pcap", required=True)
+    s.add_argument("--ssid", default=None)
+    s.add_argument("--db")
+    s.add_argument("--profile", choices=("ghost", "shadow", "operator"), default=None)
+
+    s = sub.add_parser("export")
+    s.add_argument("--db")
+    s.add_argument("--run", type=int, default=0)
+    s.add_argument("--out", default=None)
+
+    s = sub.add_parser("crack")
+    s.add_argument("--db")
+    s.add_argument("--run", type=int, default=0)
+    s.add_argument("--hashcat", default=None)
+    s.add_argument("--potfile", default=None)
+
+    s = sub.add_parser("status")
+    s.add_argument("--db")
+
+    s = sub.add_parser("selftest")
+    s.add_argument("--iface", required=True)
+    s.add_argument("--seconds", type=int, default=10)
+
+    s = sub.add_parser("sweep", help="barrido pasivo de nodos (GHOST)")
+    s.add_argument("--iface", help="interfaz cableada/SPAN")
+    s.add_argument("--mon", help="interfaz monitor")
+    s.add_argument("--wifi-iface", default="wlan0",
+                   help="interfaz WiFi asociada que se baja en GHOST air")
+    s.add_argument("--db")
+    s.add_argument("--channels", default="1-13")
+    s.add_argument("--vantage-type", choices=("auto", "air", "wire", "both"),
+                   default="auto")
+    s.add_argument("--profile", choices=("ghost", "shadow", "operator"), default=None)
+    s.add_argument("--seconds", type=int, default=900)
+    s.add_argument("--match", action="append", default=[],
+                   help="regex sobre MAC/IP/hostname/SSID/dominio/vendor (repetible)")
+    s.add_argument("--provider", action="append", default=[],
+                   help="regex sobre proveedor/vendor/ASN (repetible)")
+    s.add_argument("--no-third-party", action="store_true")
+    s.add_argument("--json", action="store_true")
+
+    return p
+
+
+def _cfg(a):
+    c = Cfg()
+    for k in ("db", "out", "iface", "mon", "lat", "lon", "name", "domain",
+              "radius_km", "max_hosts_prefix", "rate_rps", "profile", "vantage_type"):
+        v = getattr(a, k, None)
+        if v is not None:
+            setattr(c, k, v)
+    if getattr(a, "paranoid", False):
+        c.no_local_tx = True
+        c.no_third_party = True
+        print("[aviso] --paranoid queda como alias de --no-local-tx --no-third-party",
+              file=sys.stderr)
+    if getattr(a, "no_local_tx", False):
+        c.no_local_tx = True
+    if getattr(a, "no_third_party", False):
+        c.no_third_party = True
+    return c
+
+
+def _check_iface(name, what, hint=None):
+    if not iface_exists(name):
+        msg = (f"[error] no existe la interfaz {name} ({what}). "
+               f"Revisa 'ip link' o usa --mon/--iface.")
+        if hint:
+            msg += " " + hint
+        raise SystemExit(msg)
+
+
+def _stop_all(sniffers):
+    for s in sniffers:
+        try:
+            s.stop()
+        except Exception:
+            pass
+
+
+def _run_sniff(a, cfg):
+    from . import netguard
+    from .modules import creds, eapol, lan_passive, mschapv2, poison, wifi_passive
+    from .profile import validate
+
+    if os.geteuid() != 0:
+        raise SystemExit("[error] la captura necesita root: "
+                         "sudo .venv/bin/python -m redosint " + a.cmd)
+
+    try:
+        profile, vantage = validate(cfg.profile, cfg.vantage_type)
+    except ValueError as exc:
+        raise SystemExit(f"[error] {exc}")
+
+    if a.cmd == "poison" and not profile.can_tx:
+        raise SystemExit("[error] poison emite; usa --profile shadow u operator")
+    if a.cmd == "poison" and cfg.no_local_tx:
+        raise SystemExit("[error] poison emite trafico; quita --no-local-tx")
+
+    wants_wifi = a.cmd == "sniff-wifi" or (
+        a.cmd == "sniff-all" and vantage == "air")
+    wants_lan = a.cmd in ("sniff-lan", "creds") or (
+        a.cmd == "sniff-all" and vantage == "wire")
+    if wants_wifi:
+        _check_iface(cfg.mon, "monitor")
+    if wants_lan or a.cmd == "poison":
+        _check_iface(cfg.iface, "gestionada")
+
+    log.info("run mode=%s profile=%s vantage=%s iface=%s mon=%s db=%s",
+             a.cmd, profile.value, vantage, cfg.iface, cfg.mon, cfg.db)
+    c = db.conn(cfg.db)
+    meta_obj = {"channels": cfg.channels, "mon": cfg.mon,
+                "profile": profile.value, "vantage": vantage}
+    run_id = db.start_run(c, a.cmd, cfg.iface, json.dumps(meta_obj),
+                          profile.value, vantage)
+    cfg.run_id = run_id
+    log.info("run_id=%s", run_id)
+    stop = {"v": False}
+
+    def _sig(*_):
+        stop["v"] = True
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(sig, _sig)
+        except (ValueError, OSError):
+            pass
+
+    print(f"[{profile.value}] vantage={vantage} "
+          f"({'sin emision' if not profile.can_tx else 'emision permitida'})")
+    if profile.value == "ghost" and vantage == "air" and a.cmd in ("sniff-lan", "creds"):
+        print("[ghost] aviso: iface gestionada en air; para LAN usa --vantage-type wire")
+    if profile.value == "ghost" and a.cmd == "sniff-all":
+        if vantage == "wire":
+            print("[ghost] sniff-all wire: LAN/creds, sin WiFi")
+        else:
+            print("[ghost] sniff-all air: WiFi, sin LAN/creds")
+
+    apply_session = (profile.value == "ghost" and vantage == "air" and wants_wifi)
+    sniffers = []
+    degraded = None
+    try:
+        ctx = (netguard.session(profile.value, vantage, cfg.iface, cfg.mon)
+               if apply_session else contextlib.nullcontext())
+        with ctx:
+            if wants_wifi:
+                sniffers.append(wifi_passive.start(cfg, stop))
+                sniffers.append(eapol.start(cfg, stop))
+                sniffers.append(mschapv2.start(cfg, stop))
+            if wants_lan and a.cmd in ("sniff-lan", "sniff-all"):
+                sniffers.append(lan_passive.start(cfg, stop))
+            if wants_lan and a.cmd in ("creds", "sniff-all"):
+                sniffers.append(creds.start(cfg, stop))
+            if a.cmd == "poison" or (wants_lan and profile.can_tx
+                                     and not cfg.no_local_tx):
+                print("[!] modulo ACTIVO: se emitiran respuestas LLMNR/NBNS")
+                sniffer = poison.start(cfg, stop)
+                if sniffer is not None:
+                    sniffers.append(sniffer)
+
+            t0 = time.time()
+            while not stop["v"]:
+                time.sleep(0.25)
+                if a.seconds and time.time() - t0 >= a.seconds:
+                    break
+    except netguard.GhostDegraded as exc:
+        degraded = str(exc)
+        log.error("GHOST degradado: %s", degraded)
+    except KeyboardInterrupt:
+        log.warning("captura interrumpida por el usuario")
+    except Exception:
+        log.exception("fallo durante mode=%s", a.cmd)
+        raise
+    finally:
+        stop["v"] = True
+        _stop_all(sniffers)
+        time.sleep(0.7)
+        if degraded:
+            meta_obj["status"] = "ghost-degraded"
+            meta_obj["error"] = degraded
+            c.execute("UPDATE runs SET meta=? WHERE id=?", (json.dumps(meta_obj), run_id))
+            c.commit()
+        db.end_run(c, run_id)
+        db.close(cfg.db)
+        log.info("run_id=%s detenido", run_id)
+        print("[stop] cerrado")
+    if degraded:
+        raise SystemExit(f"[ghost-degraded] {degraded}")
+
+
+def _interactive():
+    display = os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    if display:
+        try:
+            from . import gui
+            rc = gui.main()
+            if rc == 0:
+                return 0
+        except Exception:
+            logging.getLogger("redosint.cli").exception("fallo al abrir la GUI")
+            print("[gui] fallo al abrir la ventana; detalle en el log", file=sys.stderr)
+    if sys.stdin.isatty():
+        from . import menu
+        return menu.main()
+    print("redosint: sin pantalla ni TTY; usá --help para la CLI", file=sys.stderr)
+    return 1
+
+
+def _main(argv=None):
+    log = logging.getLogger("redosint.cli")
+    argv = sys.argv[1:] if argv is None else list(argv)
+    log.info("argv=%r", argv)
+    if not argv:
+        log.info("sin argumentos: interfaz interactiva")
+        return _interactive()
+    a = build_parser().parse_args(argv)
+    log.info("comando=%s", a.cmd)
+    log.debug("args=%s", vars(a))
+
+    if a.cmd == "gui":
+        from . import gui
+        return gui.main()
+    if a.cmd == "menu":
+        from . import menu
+        return menu.main()
+
+    cfg = _cfg(a)
+    log.debug("cfg db=%s out=%s iface=%s mon=%s profile=%s vantage=%s",
+              cfg.db, cfg.out, cfg.iface, cfg.mon, cfg.profile, cfg.vantage_type)
+
+    if a.cmd == "init":
+        crypto.init()
+        c = db.conn(cfg.db)
+        c.commit()
+        db.close(cfg.db)
+        print(f"[ok] base creada en {cfg.db}")
+        print(f"[ok] clave en {crypto.KEYFILE}")
+        return
+
+    if a.cmd == "monitor-up":
+        try:
+            print(monitor_up(a.iface))
+        except RuntimeError as exc:
+            raise SystemExit(f"[error] {exc}")
+        return
+
+    if a.cmd == "monitor-add":
+        try:
+            print(monitor_add(a.iface, a.mon))
+        except RuntimeError as exc:
+            raise SystemExit(f"[error] {exc}")
+        return
+
+    if a.cmd == "selftest":
+        from . import selftest
+        if os.geteuid() != 0:
+            raise SystemExit("[error] selftest necesita root para el socket raw")
+        checks = selftest.run(a.iface, a.seconds)
+        for key, value in checks.items():
+            print(f"{key:20} {value}")
+        if not checks["ok"]:
+            raise SystemExit("[selftest] fallo: revisa monitor/radiotap/emision")
+        return
+
+    if a.cmd == "status":
+        c = db.conn(cfg.db)
+        for t, n in db.counts(c).items():
+            print(f"{t:10} {n}")
+        print(f"\ndb: {cfg.db}")
+        print(f"clave: {crypto.KEYFILE}"
+              f"{'' if crypto.key_exists() else ' (se creara al primer uso)'}")
+        return
+
+    if a.cmd == "replay":
+        from . import replay
+        return replay.run(cfg, a.pcap, a.ssid)
+
+    if a.cmd == "export":
+        from .modules import hashcat_export
+        res = hashcat_export.export(cfg, run_id=a.run or None, out_dir=a.out)
+        for mode, path in res["paths"].items():
+            print(f"[export] {mode}: {path} ({res['unique'][mode]} líneas)")
+        for mode, count in res["discarded"].items():
+            if count:
+                print(f"[export] {mode}: descartadas {count}")
+        if not res["paths"]:
+            print("[export] no hay lineas exportables")
+        return 0
+
+    if a.cmd == "crack":
+        from .modules import hashcat_export
+        return hashcat_export.crack(cfg, run_id=a.run or None,
+                                    hashcat=a.hashcat, potfile=a.potfile)
+
+    if a.cmd == "sweep":
+        from . import sweep
+        if os.geteuid() != 0:
+            raise SystemExit("[error] sweep necesita root para el socket raw")
+        from .sweep import resolve_vantage
+        vantage, _ = resolve_vantage(cfg, a.wifi_iface)
+        if vantage in ("air", "both"):
+            _check_iface(cfg.mon, "monitor",
+                         f"Creala con: .venv/bin/python -m redosint monitor-add "
+                         f"{a.wifi_iface} --mon {cfg.mon}")
+            _check_iface(a.wifi_iface, "wifi asociada")
+        if vantage in ("wire", "both"):
+            _check_iface(cfg.iface, "cableada")
+            if cfg.iface == a.wifi_iface:
+                print("[ghost] aviso: iface wire == wifi-iface; el LAN puede quedar ciego en air")
+        return sweep.run(cfg, seconds=a.seconds, matches=a.match,
+                         providers=a.provider, as_json=a.json,
+                         wifi_iface=a.wifi_iface)
+
+    if a.cmd == "sector":
+        from .modules import sector
+        sector.run(cfg)
+        return
+
+    if a.cmd == "recover":
+        from .modules import recover
+        recover.run(cfg, max_items=a.max_items)
+        return
+
+    if a.cmd == "report":
+        from .modules import report
+        report.run(cfg, show_secrets=a.show_secrets)
+        return
+
+    cfg.channels = parse_channels(a.channels)
+    _run_sniff(a, cfg)
+
+
+def main(argv=None):
+    from . import logsetup
+    path = logsetup.setup()
+    log = logging.getLogger("redosint.cli")
+    try:
+        code = _main(argv)
+        log.info("fin código=%s", 0 if code is None else code)
+        return code
+    except SystemExit as exc:
+        code = exc.code
+        if code not in (0, None):
+            log.error("salida controlada código=%s mensaje=%s", code, exc)
+        else:
+            log.info("salida código=0")
+        raise
+    except KeyboardInterrupt:
+        log.warning("interrumpido por el usuario", exc_info=True)
+        return 130
+    except Exception:
+        log.exception("fallo no controlado; archivo de log=%s", path)
+        print(f"[error] fallo no controlado; detalle en {path}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    main()
