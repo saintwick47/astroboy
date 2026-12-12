@@ -6,8 +6,10 @@ import logging
 import os
 import sys
 import threading
+import warnings
 from logging.handlers import RotatingFileHandler
 
+from . import ownership
 from .config import BASE
 
 LOG_DIR = os.environ.get("REDOSINT_LOG_DIR") or os.path.join(BASE, "logs")
@@ -38,9 +40,20 @@ def _level(name, default):
         return default
 
 
+def _silence_scapy_dns():
+    """scapy 2.8 avisa en cada acceso a los campos DNS ya convertidos a lista."""
+    warnings.filterwarnings(
+        "ignore",
+        message=r"The DNS fields .* are now PacketListField",
+        category=DeprecationWarning,
+    )
+
+
 def setup(force=False):
     """Configura el root logger una sola vez. Devuelve la ruta del archivo."""
     global _configured, _fault_file, _log_file
+
+    _silence_scapy_dns()
 
     path = os.environ.get("REDOSINT_LOG_FILE") or os.path.join(
         os.environ.get("REDOSINT_LOG_DIR") or LOG_DIR, "redosint.log")
@@ -66,9 +79,10 @@ def setup(force=False):
                 pass
             root.removeHandler(handler)
 
+    log_dir = os.path.dirname(path) or "."
     try:
-        os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
-        os.chmod(os.path.dirname(path) or ".", 0o700)
+        os.makedirs(log_dir, mode=0o700, exist_ok=True)
+        os.chmod(log_dir, 0o700)
     except OSError:
         pass
 
@@ -106,6 +120,9 @@ def setup(force=False):
         faulthandler.enable(file=_fault_file, all_threads=True)
     except OSError:
         _fault_file = None
+
+    ownership.give_back(path)
+    ownership.give_back(log_dir)
 
     def _excepthook(exc_type, exc, tb):
         logging.getLogger("redosint.crash").critical(

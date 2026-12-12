@@ -23,6 +23,10 @@ Ruta del intérprete del venv (si no querés activar nada):
 
     /ruta/redosint/.venv/bin/python -m redosint --help
 
+Para publicar una copia saneada en GitHub:
+
+    ./scripts/publish.sh "mensaje del commit"
+
 Los errores y el detalle de ejecución quedan en:
 
     logs/redosint.log

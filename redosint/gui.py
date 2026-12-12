@@ -1,6 +1,5 @@
 """Interfaz de ventana (Tkinter) para redosint."""
 
-import json
 import logging
 import os
 import re
@@ -19,6 +18,20 @@ PYTHON = commands.python_executable()
 log = logging.getLogger("redosint.gui")
 
 CRED_LINE = re.compile(r"^\s*(\d+)\s+(\S+)\s+(\S+)\s+(.*)$")
+VIRTUAL_PREFIXES = ("lo", "docker", "veth", "br-", "virbr", "tun", "tap", "wg")
+
+
+def _has_default(iface):
+    """True si la interfaz tiene la ruta por defecto."""
+    try:
+        with open("/proc/net/route") as fh:
+            for line in fh.readlines()[1:]:
+                parts = line.split()
+                if len(parts) > 2 and parts[0] == iface and parts[1] == "00000000":
+                    return True
+    except OSError:
+        pass
+    return False
 
 
 class App:
@@ -27,6 +40,7 @@ class App:
         self.proc = None
         self.reader = None
         self.buttons = {}
+        self._last_action = None
         self._cfg = Cfg()
         log.info("GUI iniciada pid=%s python=%s", os.getpid(), PYTHON)
         self._build()
@@ -69,6 +83,7 @@ class App:
         self.run_id = tk.StringVar()
         self.hashcat_path = tk.StringVar()
         self.potfile = tk.StringVar()
+        self.wordlist = tk.StringVar()
         self.pcap = tk.StringVar()
         self.ssid = tk.StringVar()
         self.preview = tk.StringVar(value="")
@@ -142,8 +157,12 @@ class App:
         ttk.Entry(cfg, textvariable=self.ssid).grid(
             row=8, column=3, sticky="we", padx=6, pady=3)
 
+        ttk.Label(cfg, text="Diccionario").grid(row=9, column=0, sticky="w", padx=6, pady=3)
+        ttk.Entry(cfg, textvariable=self.wordlist).grid(
+            row=9, column=1, columnspan=3, sticky="we", padx=6, pady=3)
+
         ttk.Label(cfg, textvariable=self.preview, foreground="#8ad6ff").grid(
-            row=9, column=0, columnspan=4, sticky="w", padx=6, pady=(2, 6))
+            row=10, column=0, columnspan=4, sticky="w", padx=6, pady=(2, 6))
 
         acts = ttk.LabelFrame(self.root, text="Qué hacer")
         acts.grid(row=1, column=0, sticky="we", padx=10, pady=4)
@@ -279,15 +298,19 @@ class App:
         self._fill_ifaces()
         self._refresh_preview()
 
-    def _fill_ifaces(self):
+    def _real_ifaces(self):
         try:
             names = sorted(os.listdir("/sys/class/net"))
         except OSError:
-            names = []
-        names = [n for n in names if n != "lo"]
+            return []
+        return [n for n in names if not n.startswith(VIRTUAL_PREFIXES)]
+
+    def _fill_ifaces(self):
+        names = self._real_ifaces()
         self.iface_box.configure(values=names)
-        if names and self.iface.get() not in names:
-            self.iface.set(names[0])
+        if not names or self.iface.get() in names:
+            return
+        self.iface.set(next((n for n in names if _has_default(n)), names[0]))
 
     def _refresh_preview(self, *_):
         mon_ok = iface_exists(self.mon.get().strip())
@@ -302,6 +325,8 @@ class App:
                 text = f"auto resolverá: wire sobre {self.iface.get()} (sin monitor)"
         else:
             text = f"vantage fijo: {mode}"
+        if self.iface.get().startswith(VIRTUAL_PREFIXES):
+            text += f" — ojo: {self.iface.get()} es virtual"
         self.preview.set(text)
 
     # ---------------------------------------------------------------- estado
@@ -331,14 +356,13 @@ class App:
             as_json=bool(self.as_json.get()), run_id=self.run_id.get().strip(),
             hashcat_path=self.hashcat_path.get().strip(),
             potfile=self.potfile.get().strip(),
+            wordlist=self.wordlist.get().strip(),
             pcap=self.pcap.get().strip(), ssid=self.ssid.get().strip())
 
     # ---------------------------------------------------------------- acciones
     def _update_poison(self, *_):
-        ghost = self.profile.get() == "ghost"
-        self.buttons["poison"][0].configure(state="disabled" if ghost else "normal")
-        if "cpe" in self.buttons:
-            self.buttons["cpe"][0].configure(state="disabled" if ghost else "normal")
+        btn = self.buttons["poison"][0]
+        btn.configure(state="normal" if self.profile.get() != "ghost" else "disabled")
 
     def _missing(self, action):
         need = {"crack": "hashcat", "export": "hcxhashtool"}
@@ -350,11 +374,25 @@ class App:
             return True
         return False
 
+    def _ensure_tx(self, action):
+        """Las acciones que emiten no corren en GHOST: ofrece pasar a shadow."""
+        if not commands.needs_tx(action) or self.profile.get() != "ghost":
+            return True
+        if messagebox.askyesno("redosint",
+                               "Esta acción emite tráfico y sale de GHOST.\n\n"
+                               "¿Cambiar el perfil a shadow?"):
+            self.profile.set("shadow")
+            self._update_poison()
+            return True
+        return False
+
     def run_action(self, action):
         if self.proc is not None and self.proc.poll() is None:
             messagebox.showwarning("redosint", "Hay una acción en curso. Usá Detener.")
             return
         if self._missing(action):
+            return
+        if not self._ensure_tx(action):
             return
         try:
             cmd = commands.build_command(action, self._state(), python=PYTHON)
@@ -410,7 +448,7 @@ class App:
     def _node_row(self, text):
         parts = re.split(r"\s{2,}", text.strip())
         if len(parts) >= 8 and parts[0] in (
-                "gateway", "cpe", "nas", "printer", "iot", "host", "unknown"):
+                "gateway", "cpe", "ap", "nas", "printer", "iot", "host", "unknown"):
             tag = "gw" if parts[0] == "gateway" else ("cand" if parts[-1] == "*" else "")
             self.tree.insert("", "end", values=(
                 parts[0], parts[1], parts[2], parts[3], parts[4],

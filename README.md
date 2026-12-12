@@ -163,6 +163,14 @@ clave, las filas no se pueden descifrar y quedan con `fp = NULL` (no se fusionan
 `bssid` y `eap` también tienen `pcap_file`/`frame_no` reservadas.
 El rollup conserva la procedencia: no borra de dónde salió el dato.
 
+## Publicar una copia limpia
+
+    ./scripts/publish.sh "mensaje del commit"
+
+Hace commit local, arma una copia sin `data/`, `logs/`, `informes/`, DB,
+claves ni reportes, y la sube por SSH al repo público. Aborta si encuentra
+patrones de secretos o rutas personales.
+
 ## Logs
 
 Todo queda en `logs/redosint.log`, en nivel DEBUG, con timestamp, pid, hilo,

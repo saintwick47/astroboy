@@ -4,7 +4,6 @@ Emite GET/POST contra el panel del equipo. NO es GHOST.
 """
 
 import ipaddress
-import json
 import logging
 import re
 import warnings
@@ -12,12 +11,12 @@ import warnings
 import requests
 from requests.packages.urllib3.exceptions import InsecureRequestWarning
 
-from .. import crypto, db
+from .. import db
 from ..profile import Profile
-from ..util import ts
 from .creds import _save
 
-warnings.simplefilter("ignore", InsecureRequestWarning)
+# filterwarnings y no simplefilter: simplefilter borra los filtros ya puestos.
+warnings.filterwarnings("ignore", category=InsecureRequestWarning)
 log = logging.getLogger("redosint.cpe")
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"
@@ -27,6 +26,7 @@ TITLE_RE = re.compile(r"<title[^>]*>(.{0,120}?)</title>", re.I | re.S)
 ERROR_RE = re.compile(r"invalid|incorrect|wrong|error|fall[oó]|denied|"
                       r"usuario o contrase|password incorrect", re.I)
 SUCCESS_RE = re.compile(r"logout|cerrar sesi|log\s?out|dashboard|main\.html", re.I)
+LOGIN_HINT_RE = re.compile(r"login|usuario|password|contrase|router|modem|admin", re.I)
 
 DEFAULTS = (
     ("admin", "admin"), ("admin", "password"), ("admin", "1234"),
@@ -79,15 +79,10 @@ def _fingerprint(s, base):
             title = re.sub(r"\s+", " ", m.group(1)).strip()[:80]
         server = r.headers.get("Server", "")
         model = " / ".join(x for x in (server, title) if x)[:80]
-        if r.status_code == 200 and (LOGIN_HINT(title) or "text/html" in
-                                     r.headers.get("Content-Type", "")):
+        if r.status_code == 200 and (LOGIN_HINT_RE.search(title)
+                                     or "text/html" in r.headers.get("Content-Type", "")):
             return model, base + path, True
     return "", base + "/", False
-
-
-def LOGIN_HINT(text):
-    return bool(re.search(r"login|usuario|password|contrase|router|modem|admin",
-                          text or "", re.I))
 
 
 def _try_login(s, url, user, pw):

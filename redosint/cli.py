@@ -14,6 +14,8 @@ from .util import iface_exists, monitor_add, monitor_up, parse_channels
 __version__ = "1.1.0"
 log = logging.getLogger("redosint.cli")
 
+VIRTUAL_PREFIXES = ("docker", "veth", "br-", "virbr", "tun", "tap", "wg")
+
 
 def build_parser():
     p = argparse.ArgumentParser(prog="redosint", description="Auditoria pasiva + OSINT de sector")
@@ -171,6 +173,12 @@ def _check_iface(name, what, hint=None):
         raise SystemExit(msg)
 
 
+def _warn_virtual(name):
+    if name.startswith(VIRTUAL_PREFIXES):
+        print(f"[aviso] {name} es una interfaz virtual; no verás la LAN "
+              f"(elegí la física, ej. enp6s0)")
+
+
 def _stop_all(sniffers):
     for s in sniffers:
         try:
@@ -206,6 +214,7 @@ def _run_sniff(a, cfg):
         _check_iface(cfg.mon, "monitor")
     if wants_lan or a.cmd == "poison":
         _check_iface(cfg.iface, "gestionada")
+        _warn_virtual(cfg.iface)
 
     log.info("run mode=%s profile=%s vantage=%s iface=%s mon=%s db=%s",
              a.cmd, profile.value, vantage, cfg.iface, cfg.mon, cfg.db)
@@ -419,6 +428,7 @@ def _main(argv=None):
             _check_iface(a.wifi_iface, "wifi asociada")
         if vantage in ("wire", "both"):
             _check_iface(cfg.iface, "cableada")
+            _warn_virtual(cfg.iface)
             if cfg.iface == a.wifi_iface:
                 print("[ghost] aviso: iface wire == wifi-iface; el LAN puede quedar ciego en air")
         return sweep.run(cfg, seconds=a.seconds, matches=a.match,

@@ -23,6 +23,9 @@ ACTIONS = ("init", "status", "monitor-add", "monitor-up", "selftest",
            "hosts", "creds-list", "cpe", "sector", "recover", "replay",
            "export", "crack", "report")
 
+# Acciones que emiten y por lo tanto no admiten GHOST.
+TX_ACTIONS = {"poison", "cpe"}
+
 
 @dataclass
 class GuiState:
@@ -66,6 +69,10 @@ def needs_root(action):
     return action in ROOT_ACTIONS
 
 
+def needs_tx(action):
+    return action in TX_ACTIONS
+
+
 def _db(st):
     return ["--db", st.db] if st.db else []
 
@@ -88,7 +95,7 @@ def build_command(action, st, python=None):
 
     if action == "poison":
         if st.profile == "ghost":
-            raise ValueError("poison requiere --profile shadow u operator")
+            raise ValueError("poison emite; cambiá el perfil a shadow u operator")
         return [python, "-m", "redosint", "poison", "--iface", st.iface,
                 "--profile", st.profile, "--vantage-type", st.vantage] + _db(st)
 
@@ -140,8 +147,9 @@ def build_command(action, st, python=None):
         return args + _db(st)
 
     if action == "cpe":
-        args = [python, "-m", "redosint", "cpe",
-                "--profile", st.profile]
+        if st.profile == "ghost":
+            raise ValueError("la auditoría CPE emite HTTP; cambiá el perfil a shadow u operator")
+        args = [python, "-m", "redosint", "cpe", "--profile", st.profile]
         if st.creds_host.strip():
             args += ["--host", st.creds_host.strip()]
         return args + _db(st)
