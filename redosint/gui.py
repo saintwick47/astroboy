@@ -10,7 +10,7 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, scrolledtext, ttk
 
-from . import commands, logsetup
+from . import commands, logsetup, ownership
 from .config import BASE, Cfg
 from .util import iface_exists
 
@@ -19,6 +19,7 @@ log = logging.getLogger("redosint.gui")
 
 CRED_LINE = re.compile(r"^\s*(\d+)\s+(\S+)\s+(\S+)\s+(.*)$")
 VIRTUAL_PREFIXES = ("lo", "docker", "veth", "br-", "virbr", "tun", "tap", "wg")
+AUTH_FAILED = (126, 127)
 
 
 def _has_default(iface):
@@ -41,6 +42,7 @@ class App:
         self.reader = None
         self.buttons = {}
         self._last_action = None
+        self._last_cmd = None
         self._cfg = Cfg()
         log.info("GUI iniciada pid=%s python=%s", os.getpid(), PYTHON)
         self._build()
@@ -286,17 +288,21 @@ class App:
         bottom.columnconfigure(0, weight=1)
         self.status = ttk.Label(bottom, text="listo")
         self.status.grid(row=0, column=0, sticky="w")
+        self.repair_btn = ttk.Button(bottom, text="Reparar permisos",
+                                     command=self.repair_permissions, state="disabled")
+        self.repair_btn.grid(row=0, column=1, padx=4)
         self.stop_btn = ttk.Button(bottom, text="Detener", command=self.stop, state="disabled")
-        self.stop_btn.grid(row=0, column=1, padx=4)
-        ttk.Button(bottom, text="Refrescar", command=self.refresh).grid(row=0, column=2, padx=4)
-        ttk.Button(bottom, text="Ver log", command=self.open_log).grid(row=0, column=3, padx=4)
-        ttk.Button(bottom, text="Limpiar", command=self.clear).grid(row=0, column=4, padx=4)
-        ttk.Button(bottom, text="Salir", command=self.close).grid(row=0, column=5, padx=4)
+        self.stop_btn.grid(row=0, column=2, padx=4)
+        ttk.Button(bottom, text="Refrescar", command=self.refresh).grid(row=0, column=3, padx=4)
+        ttk.Button(bottom, text="Ver log", command=self.open_log).grid(row=0, column=4, padx=4)
+        ttk.Button(bottom, text="Limpiar", command=self.clear).grid(row=0, column=5, padx=4)
+        ttk.Button(bottom, text="Salir", command=self.close).grid(row=0, column=6, padx=4)
 
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.root.report_callback_exception = self._tk_exception
         self._fill_ifaces()
         self._refresh_preview()
+        self.root.after(400, self.check_ownership)
 
     def _real_ifaces(self):
         try:
@@ -359,6 +365,62 @@ class App:
             wordlist=self.wordlist.get().strip(),
             pcap=self.pcap.get().strip(), ssid=self.ssid.get().strip())
 
+    # ---------------------------------------------------------------- permisos
+    def check_ownership(self):
+        """Avisa si root dejó archivos que el usuario no puede tocar."""
+        bad = ownership.audit()
+        if not bad:
+            self.repair_btn.configure(state="disabled")
+            return
+        self.repair_btn.configure(state="normal")
+        shown = ", ".join(os.path.relpath(p, BASE) for p in bad[:5])
+        extra = f" (+{len(bad) - 5} más)" if len(bad) > 5 else ""
+        self._append(f"[permisos] {len(bad)} rutas quedaron de root: {shown}{extra}")
+        self._append(f"[permisos] repará con: {ownership.repair_display()}")
+
+    def _root_prefix(self, cmd):
+        """argv con prefijo root, o (None, mensaje) si no hay forma."""
+        if os.geteuid() == 0:
+            return list(cmd), None
+        if shutil.which("pkexec"):
+            return ["pkexec"] + list(cmd), None
+        return None, ("Esta acción necesita root y no hay pkexec.\n\n"
+                      "Abrí una terminal y corré:\n\nsudo " + " ".join(cmd))
+
+    def _launch(self, cmd, action):
+        self._last_action = action
+        self._last_cmd = list(cmd)
+        log.info("acción=%s cmd=%s", action, " ".join(cmd))
+        self._append("$ " + " ".join(cmd))
+        self._set_running(True)
+        try:
+            self.proc = subprocess.Popen(
+                cmd, cwd=BASE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, bufsize=1)
+        except OSError as exc:
+            log.exception("no se pudo lanzar %s", action)
+            self._append(f"[error] {exc}")
+            self._set_running(False)
+            return False
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
+        return True
+
+    def repair_permissions(self):
+        if self.proc is not None and self.proc.poll() is None:
+            messagebox.showwarning("redosint", "Hay una acción en curso. Usá Detener.")
+            return
+        argv = ownership.repair_argv()
+        if not argv:
+            self._append("[permisos] nada que reparar")
+            self.repair_btn.configure(state="disabled")
+            return
+        cmd, err = self._root_prefix(argv)
+        if err:
+            messagebox.showerror("redosint", err)
+            return
+        self._launch(cmd, "repair")
+
     # ---------------------------------------------------------------- acciones
     def _update_poison(self, *_):
         btn = self.buttons["poison"][0]
@@ -401,30 +463,12 @@ class App:
             messagebox.showerror("redosint", str(exc))
             return
 
-        if commands.needs_root(action) and os.geteuid() != 0:
-            if shutil.which("pkexec"):
-                cmd = ["pkexec"] + cmd
-            else:
-                messagebox.showerror("redosint",
-                                     "Esta acción necesita root y no hay pkexec.\n"
-                                     "Abrí una terminal y corré:\n\n" + " ".join(cmd))
+        if commands.needs_root(action):
+            cmd, err = self._root_prefix(cmd)
+            if err:
+                messagebox.showerror("redosint", err)
                 return
-
-        self._last_action = action
-        log.info("acción=%s cmd=%s", action, " ".join(cmd))
-        self._append("$ " + " ".join(cmd))
-        self._set_running(True)
-        try:
-            self.proc = subprocess.Popen(
-                cmd, cwd=BASE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, bufsize=1)
-        except OSError as exc:
-            log.exception("no se pudo lanzar %s", action)
-            self._append(f"[error] {exc}")
-            self._set_running(False)
-            return
-        self.reader = threading.Thread(target=self._read, daemon=True)
-        self.reader.start()
+        self._launch(cmd, action)
 
     def _read(self):
         proc = self.proc
@@ -467,18 +511,30 @@ class App:
             m.group(1), m.group(2), m.group(3), user, secret, hits, last))
 
     def _done(self, code):
-        log.info("acción finalizada código=%s", code)
-        if code == 1 and self._last_action == "crack":
+        action = self._last_action
+        log.info("acción finalizada acción=%s código=%s", action, code)
+        if code == 1 and action == "crack":
             self._append("[fin] hashcat agotó el diccionario sin resultado (rc=1)")
+        if code in AUTH_FAILED and action and action != "repair":
+            self._append(f"[pkexec] sin autorización o sin agente polkit (rc={code})")
+            if self._last_cmd:
+                self._append("[pkexec] alternativa: sudo " + " ".join(self._last_cmd))
+            self._append("[pkexec] instalá un agente polkit o corré la ventana con sudo")
+        elif code in AUTH_FAILED and action == "repair":
+            self._append(f"[permisos] chown falló (rc={code}); probá a mano: "
+                         f"{ownership.repair_display()}")
         self._append(f"[fin] código {code}")
         self._set_running(False)
         self.proc = None
+        self.root.after(250, self.check_ownership)
 
     def _set_running(self, running):
         for btn, _root in self.buttons.values():
             btn.configure(state="disabled" if running else "normal")
         self.stop_btn.configure(state="normal" if running else "disabled")
-        if not running:
+        if running:
+            self.repair_btn.configure(state="disabled")
+        else:
             self._update_poison()
         self.status.configure(text="ejecutando…" if running else "listo")
 

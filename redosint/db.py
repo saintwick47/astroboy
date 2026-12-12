@@ -158,8 +158,8 @@ def _migrate_3(c):
         keeper = min(ids)
         c.execute("""UPDATE creds SET
             hits=(SELECT SUM(COALESCE(hits,1)) FROM creds WHERE fp=?),
-            first_ts=(SELECT MIN(COALESCE(first_ts,ts)) FROM creds WHERE fp=?),
-            last_ts=(SELECT MAX(COALESCE(last_ts,ts)) FROM creds WHERE fp=?),
+            first_ts=(SELECT MIN(COALESCE(ts,first_ts)) FROM creds WHERE fp=?),
+            last_ts=(SELECT MAX(COALESCE(ts,last_ts)) FROM creds WHERE fp=?),
             confidence=(SELECT MAX(confidence) FROM creds WHERE fp=?),
             pcap_file=(SELECT pcap_file FROM creds WHERE fp=? AND pcap_file IS NOT NULL
                        ORDER BY COALESCE(first_ts,ts), id LIMIT 1),
@@ -274,6 +274,14 @@ def _chmod_private(path, mode=stat.S_IRUSR | stat.S_IWUSR):
         pass
 
 
+def _permission_hint(path):
+    argv = ownership.repair_argv()
+    line = " ".join(argv) if argv else "chown -R $(id -u):$(id -g) data"
+    return (f"[error] no se pudo abrir {path}\n"
+            f"        si la creó root, devolvé la propiedad y reintentá:\n"
+            f"        {line}")
+
+
 def conn(path, tag=None):
     """Conexion por (hilo, ruta, tag). Un tag por modulo evita compartir conexion."""
     cache = getattr(_local, "conns", None)
@@ -285,12 +293,24 @@ def conn(path, tag=None):
     if c is None:
         parent = os.path.dirname(db_path) or "."
         harden_dir(parent)
-        c = sqlite3.connect(db_path, timeout=30, check_same_thread=False)
+        ownership.give_back(parent)
+        try:
+            c = sqlite3.connect(db_path, timeout=30, check_same_thread=False)
+        except sqlite3.OperationalError as exc:
+            log_hint = _permission_hint(db_path)
+            raise SystemExit(f"{log_hint}\n        detalle: {exc}")
         c.row_factory = sqlite3.Row
-        c.execute("PRAGMA journal_mode=WAL")
-        c.execute("PRAGMA busy_timeout=30000")
-        migrate(c)
-        c.commit()
+        try:
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("PRAGMA busy_timeout=30000")
+            migrate(c)
+            c.commit()
+        except sqlite3.OperationalError as exc:
+            try:
+                c.close()
+            except sqlite3.Error:
+                pass
+            raise SystemExit(f"{_permission_hint(db_path)}\n        detalle: {exc}")
         for suffix in ("", "-wal", "-shm"):
             _chmod_private(db_path + suffix)
         ownership.give_back_db(db_path)
