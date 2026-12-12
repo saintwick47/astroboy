@@ -129,13 +129,7 @@ def _mdns(c, pkt):
     if d.qr != 1 or not pkt.haslayer(IP):
         return
     src = pkt[IP].src
-    an = d.an or []
-    count = int(d.ancount) if d.ancount is not None else len(an)
-    for i in range(count):
-        try:
-            rr = an[i]
-        except Exception:
-            break
+    for rr in (d.getfieldval("an") or []):
         if not isinstance(rr, DNSRR):
             continue
         val = _txt(rr.rdata)

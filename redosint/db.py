@@ -1,3 +1,4 @@
+import atexit
 import os
 import sqlite3
 import stat
@@ -298,15 +299,17 @@ def conn(path, tag=None):
 
 
 def close(path=None):
-    """Cierra la conexion del hilo actual (o todas si path es None).
+    """Cierra las conexiones del hilo actual para esa ruta (o todas).
 
-    Devuelve la propiedad de la DB y sus sidecars al usuario real.
+    Coincide tambien con las claves que llevan tag ("ruta|tag").
+    Devuelve la propiedad de los archivos al usuario real.
     """
     cache = getattr(_local, "conns", None) or {}
     if path is None:
         items = list(cache.items())
     else:
-        items = [(os.path.abspath(path), cache.get(os.path.abspath(path)))]
+        base = os.path.abspath(path)
+        items = [(k, c) for k, c in cache.items() if k.split("|", 1)[0] == base]
     for k, c in items:
         if c is not None:
             try:
@@ -369,3 +372,7 @@ def counts(c):
               "creds", "eap", "osint", "findings"):
         out[t] = c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
     return out
+
+
+# Red de seguridad: si algun llamador olvido db.close(), se cierra al salir.
+atexit.register(close)
