@@ -275,11 +275,12 @@ def _chmod_private(path, mode=stat.S_IRUSR | stat.S_IWUSR):
 
 
 def _permission_hint(path):
-    argv = ownership.repair_argv()
-    line = " ".join(argv) if argv else "chown -R $(id -u):$(id -g) data"
+    """Como devolver la propiedad del padre real de la DB, no del proyecto."""
+    parent = os.path.dirname(path) or "."
+    uid, gid = ownership.session_ids()
     return (f"[error] no se pudo abrir {path}\n"
             f"        si la creó root, devolvé la propiedad y reintentá:\n"
-            f"        {line}")
+            f"        chown -R {uid}:{gid} {parent}")
 
 
 def conn(path, tag=None):
@@ -297,8 +298,7 @@ def conn(path, tag=None):
         try:
             c = sqlite3.connect(db_path, timeout=30, check_same_thread=False)
         except sqlite3.OperationalError as exc:
-            log_hint = _permission_hint(db_path)
-            raise SystemExit(f"{log_hint}\n        detalle: {exc}")
+            raise SystemExit(f"{_permission_hint(db_path)}\n        detalle: {exc}")
         c.row_factory = sqlite3.Row
         try:
             c.execute("PRAGMA journal_mode=WAL")

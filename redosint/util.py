@@ -29,20 +29,32 @@ SHARED_PREFIXES = ("/proc", "/sys", "/dev", "/run", "/tmp", "/var/tmp",
 
 
 def harden_dir(path, mode=0o700):
-    """Endurece un directorio privado; no toca padres compartidos."""
+    """Crea el directorio si falta y lo endurece.
+
+    No toca el modo de un padre compartido (/tmp, /run, ...) salvo que el
+    directorio lo hayamos creado nosotros: crear y endurecer son cosas
+    distintas, y saltear la creacion rompia cualquier ruta fuera del proyecto.
+    """
     if not path:
         return
     real = os.path.realpath(path)
+    created = False
+    if not os.path.isdir(real):
+        try:
+            os.makedirs(real, mode=mode)
+        except OSError:
+            return
+        created = True
+
     home = os.path.realpath(os.path.expanduser("~"))
     project = os.path.realpath(BASE)
     if real in ("/", home, project) or real in ("/home", "/root"):
         return
     if os.path.dirname(real) in ("/home", "/root"):
         return
-    if any(real == p or real.startswith(p + "/") for p in SHARED_PREFIXES):
+    if not created and any(real == p or real.startswith(p + "/")
+                           for p in SHARED_PREFIXES):
         return
-    if not os.path.isdir(real):
-        os.makedirs(real, mode=mode)
     try:
         os.chmod(real, mode)
     except OSError:

@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from redosint import db, ownership
+from redosint import db, ownership, util
 
 ENV_KEYS = ("PKEXEC_UID", "PKEXEC_GID", "SUDO_UID", "SUDO_GID")
 
@@ -151,6 +151,30 @@ class TestRepair(unittest.TestCase):
             with mock.patch("redosint.ownership.repair_argv", return_value=argv), \
                     mock.patch("redosint.ownership.BASE", tmp):
                 self.assertEqual(ownership.repair_display(), "chown -R 1000:1000 data")
+
+
+class TestHardenDir(unittest.TestCase):
+    def test_crea_bajo_prefijo_compartido(self):
+        """Bajo /tmp no se chmod-ea un padre compartido, pero si se crea."""
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "data")
+            util.harden_dir(target)
+            self.assertTrue(os.path.isdir(target))
+
+    def test_endurece_lo_que_creo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "data")
+            util.harden_dir(target)
+            self.assertEqual(os.stat(target).st_mode & 0o777, 0o700)
+
+    def test_no_cambia_el_modo_de_un_compartido_existente(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chmod(tmp, 0o755)
+            util.harden_dir(tmp)
+            self.assertEqual(os.stat(tmp).st_mode & 0o777, 0o755)
+
+    def test_ruta_vacia(self):
+        util.harden_dir("")
 
 
 class TestConnChown(unittest.TestCase):
