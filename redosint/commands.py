@@ -14,9 +14,11 @@ def python_executable():
     return venv if os.path.exists(venv) else sys.executable
 
 
+# Acciones que necesitan root de verdad: socket raw, iw, modo monitor.
+# hosts y creds-list solo leen la DB, asi que no disparan pkexec.
 ROOT_ACTIONS = {"monitor-add", "monitor-up", "selftest", "sweep",
                 "sniff-wifi", "sniff-lan", "creds", "poison", "sniff-all",
-                "hosts", "creds-list", "cpe"}
+                "cpe"}
 
 ACTIONS = ("init", "status", "monitor-add", "monitor-up", "selftest",
            "sweep", "sniff-wifi", "sniff-lan", "creds", "poison", "sniff-all",

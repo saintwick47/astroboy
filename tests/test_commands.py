@@ -74,6 +74,15 @@ class TestCommands(unittest.TestCase):
         self.assertTrue(commands.needs_root("selftest"))
         self.assertFalse(commands.needs_root("report"))
 
+    def test_hosts_y_creds_list_sin_root(self):
+        """Solo leen la DB: pedirles pkexec es un pedido de contraseña gratis."""
+        self.assertFalse(commands.needs_root("hosts"))
+        self.assertFalse(commands.needs_root("creds-list"))
+
+    def test_root_actions_dentro_de_actions(self):
+        self.assertLessEqual(commands.ROOT_ACTIONS, set(commands.ACTIONS))
+        self.assertLessEqual(commands.TX_ACTIONS, commands.ROOT_ACTIONS)
+
     def test_perfil_invalido(self):
         with self.assertRaises(ValueError):
             commands.build_command("status", self._st(profile="nope"))
