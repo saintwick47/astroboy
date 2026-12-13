@@ -85,7 +85,7 @@ def _save_hash(c, host, info, challenge, pcap_file=None, frame_no=None):
     c.commit()
 
 
-def _handle_smb(c, ip, data, dport, state, challenges):
+def _handle_smb(c, ip, data, dport, state, challenges, pcap_file=None, frame_no=None):
     """Correlaciona Type 2 (challenge) y Type 3 (response) por par de IPs."""
     if dport == SMB_PORT:
         client, server = ip.src, ip.dst
@@ -109,16 +109,16 @@ def _handle_smb(c, ip, data, dport, state, challenges):
     elif info["type"] == ntlm.TYPE3:
         hit = challenges.get((client, server))
         challenge = hit[0] if hit and hit[1] >= now else None
-        _save_hash(c, server, info, challenge)
+        _save_hash(c, server, info, challenge, pcap_file, frame_no)
 
 
-def _http(c, host, data):
+def _http(c, host, data, pcap_file=None, frame_no=None):
     m = re.search(rb"Authorization:\s*Basic\s+([A-Za-z0-9+/=]+)", data, re.I)
     if m:
         try:
             raw = base64.b64decode(m.group(1)).decode("utf-8", "replace")
             u, _, p = raw.partition(":")
-            _save(c, "http-basic", host, u, p, 90)
+            _save(c, "http-basic", host, u, p, 90, pcap_file, frame_no)
         except Exception:
             log.debug("basic auth ilegible", exc_info=True)
 
@@ -129,10 +129,14 @@ def _http(c, host, data):
     gp = pass_re.search(body)
     if gu and gp:
         _save(c, "http-form", host, unquote_plus(gu.group(1)),
-              unquote_plus(gp.group(1)), 70)
+              unquote_plus(gp.group(1)), 70, pcap_file, frame_no)
 
 
-def handle(c, pkt, state, challenges):
+def handle(c, pkt, state, challenges, sink=None):
+    """Escribe el frame antes de parsear: la evidencia existe aunque no haya creds."""
+    pcap_file = frame_no = None
+    if sink is not None:
+        pcap_file, frame_no = sink.write(pkt)
     try:
         if not pkt.haslayer(TCP) or not pkt.haslayer(Raw) or not pkt.haslayer(IP):
             return
@@ -145,7 +149,7 @@ def handle(c, pkt, state, challenges):
         elif sport in PORTS:
             port, server = sport, ip.src
         elif SMB_PORT in (dport, sport):
-            _handle_smb(c, ip, data, dport, state, challenges)
+            _handle_smb(c, ip, data, dport, state, challenges, pcap_file, frame_no)
             return
         else:
             return
@@ -162,11 +166,12 @@ def handle(c, pkt, state, challenges):
             u = re.search(r"USER (\S+)", txt)
             p = re.search(r"PASS (\S+)", txt)
             if u and p:
-                _save(c, proto, server, u.group(1), p.group(1), 60)
+                _save(c, proto, server, u.group(1), p.group(1), 60, pcap_file, frame_no)
         elif proto == "imap":
             m = re.search(r"LOGIN\s+(\S+)\s+(\S+)", txt, re.I)
             if m:
-                _save(c, proto, server, m.group(1).strip('"'), m.group(2).strip('"'), 60)
+                _save(c, proto, server, m.group(1).strip('"'), m.group(2).strip('"'),
+                      60, pcap_file, frame_no)
         elif proto == "smtp":
             m = re.search(r"AUTH PLAIN\s+([A-Za-z0-9+/=]+)", txt)
             if m:
@@ -174,7 +179,8 @@ def handle(c, pkt, state, challenges):
                     parts = base64.b64decode(m.group(1) + "===").split(b"\x00")
                     if len(parts) >= 3:
                         _save(c, proto, server, parts[1].decode(errors="replace"),
-                              parts[2].decode(errors="replace"), 70)
+                              parts[2].decode(errors="replace"), 70,
+                              pcap_file, frame_no)
                 except Exception:
                     log.debug("AUTH PLAIN ilegible", exc_info=True)
             if "AUTH LOGIN" in txt.upper():
@@ -183,30 +189,30 @@ def handle(c, pkt, state, challenges):
                     try:
                         u = base64.b64decode(m.group(1) + "===").decode(errors="replace")
                         p = base64.b64decode(m.group(2) + "===").decode(errors="replace")
-                        _save(c, proto, server, u, p, 50)
+                        _save(c, proto, server, u, p, 50, pcap_file, frame_no)
                     except Exception:
                         log.debug("AUTH LOGIN ilegible", exc_info=True)
         elif proto == "telnet":
             u = re.search(r"(?:login|usuario)[:\s]+(\S+)", txt, re.I)
             p = re.search(r"Password[:\s]+(\S+)", txt, re.I)
             if u and p:
-                _save(c, proto, server, u.group(1), p.group(1), 40)
+                _save(c, proto, server, u.group(1), p.group(1), 40, pcap_file, frame_no)
         elif proto == "redis":
             m = re.search(r"AUTH\s+(\S+)", txt)
             if m:
-                _save(c, proto, server, "default", m.group(1), 60)
+                _save(c, proto, server, "default", m.group(1), 60, pcap_file, frame_no)
         elif proto == "http":
-            _http(c, server, buf)
+            _http(c, server, buf, pcap_file, frame_no)
     except Exception:
         log.debug("paquete de credenciales descartado", exc_info=True)
 
 
-def start(cfg, stop):
+def start(cfg, stop, sink=None):
     c = db.conn(cfg.db, "creds")
     state = {}
     challenges = {}
     sniffer = AsyncSniffer(iface=cfg.iface,
-                           prn=lambda pkt: handle(c, pkt, state, challenges),
+                           prn=lambda pkt: handle(c, pkt, state, challenges, sink),
                            store=0, filter=FILTER)
     sniffer.start()
     print(f"[creds] escucha de protocolos en claro en {cfg.iface}")

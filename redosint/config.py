@@ -36,6 +36,10 @@ class Cfg:
     rate_rps: float = 0.7
     run_id: int = None
     ua_pool: tuple = UA_POOL
+    # Evidencia en pcap (Fase 2). Rotacion por tamano y por tiempo.
+    pcap: bool = True
+    pcap_max_bytes: int = 32 * 1024 * 1024
+    pcap_rotate_seconds: int = 600
 
     @property
     def paranoid(self):

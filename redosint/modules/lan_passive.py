@@ -191,7 +191,10 @@ def _cdp_lldp(c, pkt):
     _role(c, src, "cpe", "cdp")
 
 
-def handle(c, pkt, gw=None):
+def handle(c, pkt, gw=None, sink=None):
+    """Escribe el frame primero: el pcap es la traza aunque el parser lo ignore."""
+    if sink is not None:
+        sink.write(pkt)
     try:
         if pkt.haslayer(ARP):
             _arp(c, pkt, gw)
@@ -222,7 +225,7 @@ def handle(c, pkt, gw=None):
         log.debug("frame LAN descartado", exc_info=True)
 
 
-def start(cfg, stop):
+def start(cfg, stop, sink=None):
     c = db.conn(cfg.db, "lan")
     gw = gateway_of(cfg.iface)
     if gw:
@@ -233,7 +236,8 @@ def start(cfg, stop):
         print(f"[lan] gateway {gw}, escucha pasiva en {cfg.iface}")
     else:
         print(f"[lan] escucha pasiva en {cfg.iface} (sin gateway en la tabla de rutas)")
-    sniffer = AsyncSniffer(iface=cfg.iface, prn=lambda pkt: handle(c, pkt, gw),
+    sniffer = AsyncSniffer(iface=cfg.iface,
+                           prn=lambda pkt: handle(c, pkt, gw, sink),
                            store=0, filter=FILTER)
     sniffer.start()
     return sniffer
