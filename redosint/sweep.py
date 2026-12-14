@@ -11,7 +11,7 @@ import re
 import threading
 import time
 
-from . import db, netguard
+from . import capture, db, netguard
 from .modules import lan_passive, wifi_passive
 from .util import iface_exists, vendor
 
@@ -287,14 +287,23 @@ def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
         ctx = contextlib.nullcontext()
 
     sniffers = []
+    sinks = []
     live = None
     degraded = None
     try:
         with ctx:
             if vantage in ("air", "both"):
-                sniffers.append(wifi_passive.start(cfg, stop))
+                sink = capture.make_sink(cfg, run_id, cfg.mon,
+                                         capture.LINK_RADIOTAP, "sweep-wifi")
+                if sink:
+                    sinks.append(sink)
+                sniffers.append(wifi_passive.start(cfg, stop, sink))
             if vantage in ("wire", "both"):
-                sniffers.append(lan_passive.start(cfg, stop))
+                sink = capture.make_sink(cfg, run_id, cfg.iface,
+                                         capture.LINK_ETHERNET, "sweep-lan")
+                if sink:
+                    sinks.append(sink)
+                sniffers.append(lan_passive.start(cfg, stop, sink))
             live = threading.Thread(
                 target=_live, daemon=True,
                 args=(c, cfg, patterns, provider_rx, roles, enrich, stop, interval))
@@ -314,6 +323,11 @@ def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
             except Exception:
                 pass
         time.sleep(0.7)
+        for sink in sinks:
+            try:
+                sink.close()
+            except Exception:
+                log.exception("fallo cerrando sink pcap")
         if degraded:
             log.error("sweep GHOST degradado: %s", degraded)
             meta["status"] = "ghost-degraded"

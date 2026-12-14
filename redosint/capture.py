@@ -39,6 +39,22 @@ def _safe(text):
     return _SAFE.sub("_", str(text or "x"))[:40]
 
 
+def make_sink(cfg, run_id, iface, linktype, tag):
+    """Crea el sink de un modulo si la evidencia pcap esta habilitada."""
+    if not getattr(cfg, "pcap", True):
+        return None
+    try:
+        return Sink(
+            run_id, iface, linktype=linktype, tag=tag,
+            max_bytes=getattr(cfg, "pcap_max_bytes", DEFAULT_MAX_BYTES),
+            rotate_seconds=getattr(cfg, "pcap_rotate_seconds", DEFAULT_ROTATE_SECONDS),
+            enabled=True,
+        )
+    except Exception:
+        log.exception("no se pudo crear sink pcap tag=%s", tag)
+        return None
+
+
 class Sink:
     """Un pcap por tramo. frame_no arranca en 1 y es propio de cada archivo."""
 

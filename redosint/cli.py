@@ -191,7 +191,7 @@ def _stop_all(sniffers):
 
 
 def _run_sniff(a, cfg):
-    from . import netguard
+    from . import capture, netguard
     from .modules import creds, eapol, lan_passive, mschapv2, poison, wifi_passive
     from .profile import validate
 
@@ -251,19 +251,40 @@ def _run_sniff(a, cfg):
 
     apply_session = (profile.value == "ghost" and vantage == "air" and wants_wifi)
     sniffers = []
+    sinks = []
     degraded = None
     try:
         ctx = (netguard.session(profile.value, vantage, cfg.iface, cfg.mon)
                if apply_session else contextlib.nullcontext())
         with ctx:
             if wants_wifi:
-                sniffers.append(wifi_passive.start(cfg, stop))
-                sniffers.append(eapol.start(cfg, stop))
-                sniffers.append(mschapv2.start(cfg, stop))
+                s_wifi = capture.make_sink(cfg, run_id, cfg.mon,
+                                           capture.LINK_RADIOTAP, "wifi")
+                if s_wifi:
+                    sinks.append(s_wifi)
+                sniffers.append(wifi_passive.start(cfg, stop, s_wifi))
+                s_eapol = capture.make_sink(cfg, run_id, cfg.mon,
+                                            capture.LINK_RADIOTAP, "eapol")
+                if s_eapol:
+                    sinks.append(s_eapol)
+                sniffers.append(eapol.start(cfg, stop, s_eapol))
+                s_mschap = capture.make_sink(cfg, run_id, cfg.mon,
+                                             capture.LINK_RADIOTAP, "mschap")
+                if s_mschap:
+                    sinks.append(s_mschap)
+                sniffers.append(mschapv2.start(cfg, stop, s_mschap))
             if wants_lan and a.cmd in ("sniff-lan", "sniff-all"):
-                sniffers.append(lan_passive.start(cfg, stop))
+                s_lan = capture.make_sink(cfg, run_id, cfg.iface,
+                                          capture.LINK_ETHERNET, "lan")
+                if s_lan:
+                    sinks.append(s_lan)
+                sniffers.append(lan_passive.start(cfg, stop, s_lan))
             if wants_lan and a.cmd in ("creds", "sniff-all"):
-                sniffers.append(creds.start(cfg, stop))
+                s_creds = capture.make_sink(cfg, run_id, cfg.iface,
+                                            capture.LINK_ETHERNET, "creds")
+                if s_creds:
+                    sinks.append(s_creds)
+                sniffers.append(creds.start(cfg, stop, s_creds))
             if a.cmd == "poison" or (wants_lan and profile.can_tx
                                      and not cfg.no_local_tx):
                 print("[!] modulo ACTIVO: se emitiran respuestas LLMNR/NBNS")
@@ -288,6 +309,11 @@ def _run_sniff(a, cfg):
         stop["v"] = True
         _stop_all(sniffers)
         time.sleep(0.7)
+        for sink in sinks:
+            try:
+                sink.close()
+            except Exception:
+                log.exception("fallo cerrando sink pcap")
         if degraded:
             meta_obj["status"] = "ghost-degraded"
             meta_obj["error"] = degraded
