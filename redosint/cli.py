@@ -9,7 +9,7 @@ import signal
 import sys
 import time
 
-from . import crypto, db
+from . import capture, crypto, db
 from .config import Cfg
 from .util import iface_exists, monitor_add, monitor_up, parse_channels
 
@@ -17,6 +17,15 @@ __version__ = "1.1.0"
 log = logging.getLogger("redosint.cli")
 
 VIRTUAL_PREFIXES = ("docker", "veth", "br-", "virbr", "tun", "tap", "wg")
+
+
+def _pcap_args(s):
+    s.add_argument("--no-pcap", action="store_true",
+                   help="no escribir evidencia en pcap")
+    s.add_argument("--pcap-max-mb", type=int, default=32,
+                   help="rotacion por tamano en MiB (default 32)")
+    s.add_argument("--pcap-rotate-seconds", type=int, default=600,
+                   help="rotacion por tiempo en segundos (default 600)")
 
 
 def build_parser():
@@ -51,6 +60,15 @@ def build_parser():
         s.add_argument("--paranoid", action="store_true",
                        help="[deprecado] equivale a --no-local-tx + --no-third-party")
         s.add_argument("--seconds", type=int, default=0, help="duracion; 0 = hasta Ctrl-C")
+        _pcap_args(s)
+
+    s = sub.add_parser("evidence", help="abre el frame de evidencia en Wireshark")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--creds", type=int, help="id de la tabla creds")
+    g.add_argument("--wifi", type=int, help="id de la tabla wifi_cred")
+    s.add_argument("--print", dest="show", action="store_true",
+                   help="imprime el frame con tshark en vez de abrir la ventana")
+    s.add_argument("--db")
 
     s = sub.add_parser("sector")
     s.add_argument("--name", required=True)
@@ -143,6 +161,7 @@ def build_parser():
                    help="regex sobre proveedor/vendor/ASN (repetible)")
     s.add_argument("--no-third-party", action="store_true")
     s.add_argument("--json", action="store_true")
+    _pcap_args(s)
 
     return p
 
@@ -164,6 +183,12 @@ def _cfg(a):
         c.no_local_tx = True
     if getattr(a, "no_third_party", False):
         c.no_third_party = True
+    if getattr(a, "no_pcap", False):
+        c.pcap = False
+    if getattr(a, "pcap_max_mb", None):
+        c.pcap_max_bytes = max(1, int(a.pcap_max_mb)) * 1024 * 1024
+    if getattr(a, "pcap_rotate_seconds", None):
+        c.pcap_rotate_seconds = max(5, int(a.pcap_rotate_seconds))
     return c
 
 
@@ -191,7 +216,7 @@ def _stop_all(sniffers):
 
 
 def _run_sniff(a, cfg):
-    from . import capture, netguard
+    from . import netguard
     from .modules import creds, eapol, lan_passive, mschapv2, poison, wifi_passive
     from .profile import validate
 
@@ -219,16 +244,26 @@ def _run_sniff(a, cfg):
         _check_iface(cfg.iface, "gestionada")
         _warn_virtual(cfg.iface)
 
-    log.info("run mode=%s profile=%s vantage=%s iface=%s mon=%s db=%s",
-             a.cmd, profile.value, vantage, cfg.iface, cfg.mon, cfg.db)
+    log.info("run mode=%s profile=%s vantage=%s iface=%s mon=%s db=%s pcap=%s",
+             a.cmd, profile.value, vantage, cfg.iface, cfg.mon, cfg.db, cfg.pcap)
     c = db.conn(cfg.db)
     meta_obj = {"channels": cfg.channels, "mon": cfg.mon,
-                "profile": profile.value, "vantage": vantage}
+                "profile": profile.value, "vantage": vantage,
+                "pcap": cfg.pcap}
     run_id = db.start_run(c, a.cmd, cfg.iface, json.dumps(meta_obj),
                           profile.value, vantage)
     cfg.run_id = run_id
     log.info("run_id=%s", run_id)
     stop = {"v": False}
+
+    sinks = []
+
+    def _sink(tag, linktype, iface):
+        """Un sink por sniffer: cada modulo tiene su hilo y su archivo."""
+        sink = capture.make_sink(cfg, run_id, iface, linktype, tag)
+        if sink is not None:
+            sinks.append(sink)
+        return sink
 
     def _sig(*_):
         stop["v"] = True
@@ -241,6 +276,12 @@ def _run_sniff(a, cfg):
 
     print(f"[{profile.value}] vantage={vantage} "
           f"({'sin emision' if not profile.can_tx else 'emision permitida'})")
+    if cfg.pcap:
+        print(f"[pcap] evidencia en {capture.PCAP_DIR} "
+              f"(rotacion {cfg.pcap_max_bytes // 1048576} MiB / "
+              f"{cfg.pcap_rotate_seconds} s)")
+    else:
+        print("[pcap] desactivado (--no-pcap): las creds quedan sin frame")
     if profile.value == "ghost" and vantage == "air" and a.cmd in ("sniff-lan", "creds"):
         print("[ghost] aviso: iface gestionada en air; para LAN usa --vantage-type wire")
     if profile.value == "ghost" and a.cmd == "sniff-all":
@@ -251,40 +292,24 @@ def _run_sniff(a, cfg):
 
     apply_session = (profile.value == "ghost" and vantage == "air" and wants_wifi)
     sniffers = []
-    sinks = []
     degraded = None
     try:
         ctx = (netguard.session(profile.value, vantage, cfg.iface, cfg.mon)
                if apply_session else contextlib.nullcontext())
         with ctx:
             if wants_wifi:
-                s_wifi = capture.make_sink(cfg, run_id, cfg.mon,
-                                           capture.LINK_RADIOTAP, "wifi")
-                if s_wifi:
-                    sinks.append(s_wifi)
-                sniffers.append(wifi_passive.start(cfg, stop, s_wifi))
-                s_eapol = capture.make_sink(cfg, run_id, cfg.mon,
-                                            capture.LINK_RADIOTAP, "eapol")
-                if s_eapol:
-                    sinks.append(s_eapol)
-                sniffers.append(eapol.start(cfg, stop, s_eapol))
-                s_mschap = capture.make_sink(cfg, run_id, cfg.mon,
-                                             capture.LINK_RADIOTAP, "mschap")
-                if s_mschap:
-                    sinks.append(s_mschap)
-                sniffers.append(mschapv2.start(cfg, stop, s_mschap))
+                sniffers.append(wifi_passive.start(
+                    cfg, stop, _sink("wifi", capture.LINK_RADIOTAP, cfg.mon)))
+                sniffers.append(eapol.start(
+                    cfg, stop, _sink("eapol", capture.LINK_RADIOTAP, cfg.mon)))
+                sniffers.append(mschapv2.start(
+                    cfg, stop, _sink("mschap", capture.LINK_RADIOTAP, cfg.mon)))
             if wants_lan and a.cmd in ("sniff-lan", "sniff-all"):
-                s_lan = capture.make_sink(cfg, run_id, cfg.iface,
-                                          capture.LINK_ETHERNET, "lan")
-                if s_lan:
-                    sinks.append(s_lan)
-                sniffers.append(lan_passive.start(cfg, stop, s_lan))
+                sniffers.append(lan_passive.start(
+                    cfg, stop, _sink("lan", capture.LINK_ETHERNET, cfg.iface)))
             if wants_lan and a.cmd in ("creds", "sniff-all"):
-                s_creds = capture.make_sink(cfg, run_id, cfg.iface,
-                                            capture.LINK_ETHERNET, "creds")
-                if s_creds:
-                    sinks.append(s_creds)
-                sniffers.append(creds.start(cfg, stop, s_creds))
+                sniffers.append(creds.start(
+                    cfg, stop, _sink("creds", capture.LINK_ETHERNET, cfg.iface)))
             if a.cmd == "poison" or (wants_lan and profile.can_tx
                                      and not cfg.no_local_tx):
                 print("[!] modulo ACTIVO: se emitiran respuestas LLMNR/NBNS")
@@ -313,7 +338,7 @@ def _run_sniff(a, cfg):
             try:
                 sink.close()
             except Exception:
-                log.exception("fallo cerrando sink pcap")
+                log.debug("cierre de sink fallido", exc_info=True)
         if degraded:
             meta_obj["status"] = "ghost-degraded"
             meta_obj["error"] = degraded
@@ -364,8 +389,9 @@ def _main(argv=None):
         return menu.main()
 
     cfg = _cfg(a)
-    log.debug("cfg db=%s out=%s iface=%s mon=%s profile=%s vantage=%s",
-              cfg.db, cfg.out, cfg.iface, cfg.mon, cfg.profile, cfg.vantage_type)
+    log.debug("cfg db=%s out=%s iface=%s mon=%s profile=%s vantage=%s pcap=%s",
+              cfg.db, cfg.out, cfg.iface, cfg.mon, cfg.profile, cfg.vantage_type,
+              cfg.pcap)
 
     if a.cmd == "init":
         crypto.init()
@@ -409,6 +435,10 @@ def _main(argv=None):
         print(f"clave: {crypto.KEYFILE}"
               f"{'' if crypto.key_exists() else ' (se creara al primer uso)'}")
         return
+
+    if a.cmd == "evidence":
+        from . import evidence
+        return evidence.run(cfg, creds_id=a.creds, wifi_id=a.wifi, show=a.show)
 
     if a.cmd == "hosts":
         from . import sweep

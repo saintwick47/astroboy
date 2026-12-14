@@ -90,6 +90,7 @@ class App:
         self.wordlist = tk.StringVar()
         self.pcap = tk.StringVar()
         self.ssid = tk.StringVar()
+        self.evidence_id = tk.StringVar(value="1")
         self.preview = tk.StringVar(value="")
 
         cfg = ttk.LabelFrame(self.root, text="Configuración")
@@ -185,8 +186,8 @@ class App:
             ("creds", "Capturar creds", True),
             ("poison", "Poison", True),
             ("sniff-all", "Sniff todo", True),
-            ("hosts", "Ver nodos", True),
-            ("creds-list", "Ver credenciales", True),
+            ("hosts", "Ver nodos", False),
+            ("creds-list", "Ver credenciales", False),
             ("cpe", "Auditar CPE", True),
             ("sector", "Sector OSINT", False),
             ("recover", "Recover OSINT", False),
@@ -268,6 +269,7 @@ class App:
                                   ("last", "Última", 150)):
             self.ctree.heading(col, text=title)
             self.ctree.column(col, width=width, anchor="w")
+        self.ctree.bind("<Double-1>", lambda _e: self.run_evidence())
         sb2 = ttk.Scrollbar(nb, orient="vertical", command=self.ctree.yview)
         self.ctree.configure(yscrollcommand=sb2.set)
         frame2 = ttk.Frame(nb)
@@ -293,12 +295,15 @@ class App:
         self.repair_btn = ttk.Button(bottom, text="Reparar permisos",
                                      command=self.repair_permissions, state="disabled")
         self.repair_btn.grid(row=0, column=1, padx=4)
+        self.evidence_btn = ttk.Button(bottom, text="Ver frame",
+                                       command=self.run_evidence)
+        self.evidence_btn.grid(row=0, column=2, padx=4)
         self.stop_btn = ttk.Button(bottom, text="Detener", command=self.stop, state="disabled")
-        self.stop_btn.grid(row=0, column=2, padx=4)
-        ttk.Button(bottom, text="Refrescar", command=self.refresh).grid(row=0, column=3, padx=4)
-        ttk.Button(bottom, text="Ver log", command=self.open_log).grid(row=0, column=4, padx=4)
-        ttk.Button(bottom, text="Limpiar", command=self.clear).grid(row=0, column=5, padx=4)
-        ttk.Button(bottom, text="Salir", command=self.close).grid(row=0, column=6, padx=4)
+        self.stop_btn.grid(row=0, column=3, padx=4)
+        ttk.Button(bottom, text="Refrescar", command=self.refresh).grid(row=0, column=4, padx=4)
+        ttk.Button(bottom, text="Ver log", command=self.open_log).grid(row=0, column=5, padx=4)
+        ttk.Button(bottom, text="Limpiar", command=self.clear).grid(row=0, column=6, padx=4)
+        ttk.Button(bottom, text="Salir", command=self.close).grid(row=0, column=7, padx=4)
 
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.root.report_callback_exception = self._tk_exception
@@ -365,7 +370,8 @@ class App:
             hashcat_path=self.hashcat_path.get().strip(),
             potfile=self.potfile.get().strip(),
             wordlist=self.wordlist.get().strip(),
-            pcap=self.pcap.get().strip(), ssid=self.ssid.get().strip())
+            pcap=self.pcap.get().strip(), ssid=self.ssid.get().strip(),
+            evidence_id=self.evidence_id.get().strip())
 
     # ---------------------------------------------------------------- permisos
     def check_ownership(self):
@@ -423,13 +429,26 @@ class App:
             return
         self._launch(cmd, "repair")
 
+    def run_evidence(self):
+        """Abre el frame de la credencial seleccionada."""
+        sel = self.ctree.selection()
+        if not sel:
+            messagebox.showwarning("redosint",
+                                   "Elegí una credencial en la pestaña Credenciales.")
+            return
+        values = self.ctree.item(sel[0], "values")
+        if not values or not str(values[0]).isdigit():
+            return
+        self.evidence_id.set(str(values[0]))
+        self.run_action("evidence")
+
     # ---------------------------------------------------------------- acciones
     def _update_poison(self, *_):
         btn = self.buttons["poison"][0]
         btn.configure(state="normal" if self.profile.get() != "ghost" else "disabled")
 
     def _missing(self, action):
-        need = {"crack": "hashcat", "export": "hcxhashtool"}
+        need = {"crack": "hashcat", "export": "hcxtool"}
         binary = need.get(action)
         if binary and shutil.which(binary) is None:
             messagebox.showwarning(
@@ -534,6 +553,7 @@ class App:
         for btn, _root in self.buttons.values():
             btn.configure(state="disabled" if running else "normal")
         self.stop_btn.configure(state="normal" if running else "disabled")
+        self.evidence_btn.configure(state="disabled" if running else "normal")
         if running:
             self.repair_btn.configure(state="disabled")
         else:

@@ -17,15 +17,15 @@ def python_executable():
 
 
 # Acciones que necesitan root de verdad: socket raw, iw, modo monitor.
-# hosts y creds-list solo leen la DB, asi que no disparan pkexec.
+# hosts, creds-list y evidence solo leen la DB, asi que no disparan pkexec.
 ROOT_ACTIONS = {"monitor-add", "monitor-up", "selftest", "sweep",
                 "sniff-wifi", "sniff-lan", "creds", "poison", "sniff-all",
                 "cpe"}
 
 ACTIONS = ("init", "status", "monitor-add", "monitor-up", "selftest",
            "sweep", "sniff-wifi", "sniff-lan", "creds", "poison", "sniff-all",
-           "hosts", "creds-list", "cpe", "sector", "recover", "replay",
-           "export", "crack", "report")
+           "hosts", "creds-list", "evidence", "cpe", "sector", "recover",
+           "replay", "export", "crack", "report")
 
 # Acciones que emiten y por lo tanto no admiten GHOST.
 TX_ACTIONS = {"poison", "cpe"}
@@ -63,6 +63,7 @@ class GuiState:
     pcap: str = ""
     ssid: str = ""
     creds_host: str = ""
+    evidence_id: str = "1"
 
 
 def _split(value):
@@ -149,6 +150,12 @@ def build_command(action, st, python=None):
         if st.show_secrets:
             args.append("--show-secrets")
         return args + _db(st)
+
+    if action == "evidence":
+        ident = str(st.evidence_id).strip()
+        if not ident.isdigit():
+            raise ValueError("evidence requiere el id de una credencial")
+        return [python, "-m", "redosint", "evidence", "--creds", ident] + _db(st)
 
     if action == "cpe":
         if st.profile == "ghost":
