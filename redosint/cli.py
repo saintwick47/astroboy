@@ -155,8 +155,9 @@ def _cfg(a):
     if getattr(a, "paranoid", False):
         c.no_local_tx = True
         c.no_third_party = True
-        print("[aviso] --paranoid queda como alias de --no-local-tx --no-third-party",
-              file=sys.stderr)
+        msg = "--paranoid queda como alias de --no-local-tx --no-third-party"
+        log.warning("%s", msg)
+        print("[aviso] " + msg, file=sys.stderr)
     if getattr(a, "no_local_tx", False):
         c.no_local_tx = True
     if getattr(a, "no_third_party", False):

@@ -158,10 +158,12 @@ def freq_to_channel(freq):
     return None
 
 
-def run(cmd, check=False):
+def run(cmd, check=False, timeout=30.0):
     """Ejecuta una lista de argumentos (sin shell) y devuelve (rc, stdout, stderr)."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"timeout {timeout}s en {' '.join(cmd)}") from exc
     except FileNotFoundError:
         raise RuntimeError(f"comando no encontrado: {cmd[0]}")
     if check and p.returncode != 0:

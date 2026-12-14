@@ -1,13 +1,14 @@
 import os
 import shutil
 import stat
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from unittest import mock
 
-from redosint import crypto, db
+from redosint import crypto, db, util
 from redosint.cli import _cfg, build_parser
 from redosint.config import BASE, Cfg, DATA
 from redosint.modules import report
@@ -23,6 +24,12 @@ class TestConfig(unittest.TestCase):
 
     def test_cfg_tiene_out(self):
         self.assertTrue(Cfg().out)
+
+    def test_run_timeout_parametrizable(self):
+        with self.assertRaises(RuntimeError) as cm:
+            util.run([sys.executable, "-c", "import time; time.sleep(1)"],
+                     timeout=0.05)
+        self.assertIn("timeout", str(cm.exception))
 
 
 class TestCli(unittest.TestCase):

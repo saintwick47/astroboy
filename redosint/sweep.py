@@ -155,7 +155,9 @@ def collect(c, patterns=(), providers=(), roles=(), enrich=None):
     for r in c.execute("SELECT * FROM osint WHERE status='done'"):
         prov = _provider_from_result(r["result"])
         add("osint", r["value"], r["value"], [r["kind"], r["value"], prov],
-            prov, "unknown", 1, r["ts"], r["ts"], extra={"kind": r["kind"]})
+            prov, "unknown", 1, r["ts"], r["ts"],
+            evidence=1 + int(r["attempts"] or 0),
+            extra={"kind": r["kind"]})
 
     if roles:
         wanted = {x.lower() for x in roles}
@@ -179,7 +181,7 @@ def _enricher(cfg, providers):
         return None
 
     def enrich(nodes):
-        from . import osint
+        from .modules import osint
         s = osint.session()
         count = 0
         for node in nodes:
@@ -187,7 +189,7 @@ def _enricher(cfg, providers):
                 continue
             if count >= 25:
                 break
-            info = osint.asn_of(s, node["id"], rps=1.0,
+            info = osint.asn_of(s, node["id"], rps=cfg.rate_rps,
                                 allow_http=not cfg.no_third_party)
             count += 1
             if info:

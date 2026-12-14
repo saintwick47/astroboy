@@ -12,6 +12,8 @@ class Profile(str, Enum):
 
     @classmethod
     def parse(cls, value):
+        if value is None:
+            return DEFAULT_PROFILE
         if isinstance(value, cls):
             return value
         try:

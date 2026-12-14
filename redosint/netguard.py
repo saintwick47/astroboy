@@ -12,15 +12,25 @@ import random
 import re
 import signal
 import subprocess
+import threading
 
 from . import util
 from .profile import Profile, validate
 
 log = logging.getLogger("redosint.netguard")
 
-_restore_stack = []
-_atexit_registered = False
-_old_handlers = {}
+class Guardian:
+    """Estado de sesiones GHOST con lock y profundidad para anidamiento."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.stack = []
+        self.handlers = {}
+        self.atexit_registered = False
+        self.depth = 0
+
+
+_guardian = Guardian()
 
 
 class GhostViolation(RuntimeError):
@@ -123,23 +133,25 @@ def _restore_state(state):
 
 
 def _restore_all():
-    for state in list(_restore_stack):
+    with _guardian.lock:
+        states = list(_guardian.stack)
+    for state in states:
         _restore_state(state)
 
 
 def _install_handlers():
-    global _old_handlers
-    def handler(signum, frame):
-        _restore_all()
-        old = _old_handlers.get(signum)
-        if callable(old) and old not in (signal.SIG_DFL, signal.SIG_IGN):
-            old(signum, frame)
-        else:
-            raise SystemExit(128 + signum)
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        _old_handlers[sig] = signal.getsignal(sig)
-        signal.signal(sig, handler)
-    return dict(_old_handlers)
+    with _guardian.lock:
+        def handler(signum, frame):
+            _restore_all()
+            old = _guardian.handlers.get(signum)
+            if callable(old) and old not in (signal.SIG_DFL, signal.SIG_IGN):
+                old(signum, frame)
+            else:
+                raise SystemExit(128 + signum)
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            _guardian.handlers[sig] = signal.getsignal(sig)
+            signal.signal(sig, handler)
+        return dict(_guardian.handlers)
 
 
 def _restore_handlers(saved):
@@ -148,7 +160,8 @@ def _restore_handlers(saved):
             signal.signal(sig, old)
         except (ValueError, OSError):
             pass
-    _old_handlers.clear()
+    with _guardian.lock:
+        _guardian.handlers.clear()
 
 
 @contextlib.contextmanager
@@ -166,20 +179,38 @@ def session(profile, vantage, iface, mon=None):
     if os.geteuid() != 0:
         raise GhostDegraded("GHOST air requiere root")
 
-    state = _capture_state(iface)
-    _restore_stack.append(state)
-    global _atexit_registered
-    if not _atexit_registered:
-        atexit.register(_restore_all)
-        _atexit_registered = True
-    saved_handlers = _install_handlers()
+    with _guardian.lock:
+        nested = _guardian.depth > 0
+        _guardian.depth += 1
+    if nested:
+        try:
+            yield None
+        finally:
+            with _guardian.lock:
+                _guardian.depth -= 1
+        return
+
+    state = None
+    saved_handlers = None
     try:
+        state = _capture_state(iface)
+        with _guardian.lock:
+            _guardian.stack.append(state)
+            if not _guardian.atexit_registered:
+                atexit.register(_restore_all)
+                _guardian.atexit_registered = True
+        saved_handlers = _install_handlers()
         _apply_state(state)
         yield state
     finally:
-        _restore_state(state)
-        try:
-            _restore_stack.remove(state)
-        except ValueError:
-            pass
-        _restore_handlers(saved_handlers)
+        if state is not None:
+            _restore_state(state)
+            with _guardian.lock:
+                try:
+                    _guardian.stack.remove(state)
+                except ValueError:
+                    pass
+        if saved_handlers is not None:
+            _restore_handlers(saved_handlers)
+        with _guardian.lock:
+            _guardian.depth = max(0, _guardian.depth - 1)

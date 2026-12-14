@@ -22,9 +22,13 @@ def _lookup(cfg, kind, ident):
     table = TABLES.get(kind)
     if table is None:
         raise SystemExit(f"[error] tipo desconocido: {kind} (creds|wifi)")
+    try:
+        ident = int(ident)
+    except (TypeError, ValueError):
+        raise SystemExit(f"[error] id debe ser entero, recibido: {ident!r}")
     c = db.conn(cfg.db)
     row = c.execute(f"SELECT pcap_file, frame_no FROM {table} WHERE id=?",
-                    (int(ident),)).fetchone()
+                    (ident,)).fetchone()
     db.close(cfg.db)
     if row is None:
         raise SystemExit(f"[error] no existe {kind} id={ident}")

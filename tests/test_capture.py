@@ -166,6 +166,10 @@ class TestEvidence(unittest.TestCase):
         with self.assertRaises(SystemExit):
             evidence.run(self.cfg, creds_id=5, root=self.root)
 
+    def test_id_no_numerico(self):
+        with self.assertRaises(SystemExit):
+            evidence.run(self.cfg, creds_id="abc", root=self.root)
+
     def test_id_inexistente(self):
         with self.assertRaises(SystemExit):
             evidence.run(self.cfg, creds_id=999, root=self.root)

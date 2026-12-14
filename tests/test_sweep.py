@@ -2,8 +2,10 @@ import os
 import re
 import tempfile
 import unittest
+from unittest import mock
 
 from redosint import db, sweep
+from redosint.config import Cfg
 
 
 class TestSweepCollect(unittest.TestCase):
@@ -67,6 +69,21 @@ class TestSweepCollect(unittest.TestCase):
         gw = next(n for n in nodes if n["id"] == "192.168.1.1")
         self.assertTrue(gw["candidate"])
         self.assertEqual(nodes[0]["id"], "192.168.1.1")   # gateway primero
+
+    def test_enricher_respeta_rate_rps(self):
+        cfg = Cfg(rate_rps=0.42)
+        enr = sweep._enricher(cfg, [re.compile("x")])
+        nodes = [{"kind": "osint", "id": "1.2.3.4", "extra": {"kind": "ip"}}]
+        calls = []
+
+        def fake(_s, ip, rps=0.0, allow_http=True):
+            calls.append((ip, rps, allow_http))
+            return {"asn": 1, "description": "X"}
+
+        with mock.patch("redosint.modules.osint.session"), \
+             mock.patch("redosint.modules.osint.asn_of", side_effect=fake):
+            enr(nodes)
+        self.assertEqual(calls, [("1.2.3.4", 0.42, True)])
 
     def test_filtro_por_rol(self):
         c = self._db()

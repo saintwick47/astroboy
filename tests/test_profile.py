@@ -14,6 +14,7 @@ class TestProfile(unittest.TestCase):
     def test_parse(self):
         self.assertEqual(profile.Profile.parse("GHOST"), profile.Profile.GHOST)
         self.assertEqual(profile.Profile.parse(profile.Profile.SHADOW), profile.Profile.SHADOW)
+        self.assertEqual(profile.Profile.parse(None), profile.DEFAULT_PROFILE)
         with self.assertRaises(ValueError):
             profile.Profile.parse("nope")
 
@@ -55,6 +56,19 @@ class TestSession(unittest.TestCase):
         self.assertTrue(any("systemctl start wpa_supplicant" == c for c in joined))
         self.assertTrue(any("txpower fixed 100" in c for c in joined))
         self.assertTrue(any("txpower fixed 2000" in c for c in joined))
+
+    @mock.patch("redosint.netguard.os.geteuid", return_value=0)
+    @mock.patch("redosint.netguard._iface_mac", return_value="aa:bb:cc:dd:ee:ff")
+    @mock.patch("redosint.netguard._read_txpower", return_value="20.0")
+    @mock.patch("redosint.netguard._wpa_units", return_value=["wpa_supplicant"])
+    @mock.patch("redosint.netguard._run", return_value=(0, "", ""))
+    def test_sesion_anidada_no_restaura_interior(self, run, _wpa, _tx, mac, _uid):
+        with netguard.session("ghost", "air", "wlan0"):
+            with netguard.session("ghost", "air", "wlan0") as inner:
+                self.assertIsNone(inner)
+        self.assertEqual(mac.call_count, 1)
+        cmds = [" ".join(c.args[0]) for c in run.call_args_list]
+        self.assertEqual(sum("address" in c for c in cmds), 2)
 
     @mock.patch("redosint.netguard.os.geteuid", return_value=1000)
     def test_sin_root_degrada(self, _uid):
