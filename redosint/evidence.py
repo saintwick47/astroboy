@@ -11,7 +11,12 @@ from .config import DATA
 
 PCAP_ROOT = os.path.join(DATA, "pcap")
 
-TABLES = {"creds": "creds", "wifi": "wifi_cred"}
+# tipo -> (tabla, columna clave)
+TABLES = {
+    "creds": ("creds", "id"),
+    "wifi": ("wifi_cred", "id"),
+    "host": ("hosts", "ip"),
+}
 
 
 def _inside(path, root):
@@ -21,29 +26,33 @@ def _inside(path, root):
 
 
 def _lookup(cfg, kind, ident):
-    table = TABLES.get(kind)
-    if table is None:
-        raise SystemExit(f"[error] tipo desconocido: {kind} (creds|wifi)")
-    try:
-        ident = int(ident)
-    except (TypeError, ValueError):
-        raise SystemExit(f"[error] id debe ser entero, recibido: {ident!r}")
+    entry = TABLES.get(kind)
+    if entry is None:
+        raise SystemExit(f"[error] tipo desconocido: {kind} (creds|wifi|host)")
+    table, column = entry
+    if column == "id":
+        try:
+            ident = int(ident)
+        except (TypeError, ValueError):
+            raise SystemExit(f"[error] id debe ser entero, recibido: {ident!r}")
+    else:
+        ident = str(ident).strip()
     c = db.conn(cfg.db)
-    row = c.execute(f"SELECT pcap_file, frame_no FROM {table} WHERE id=?",
+    row = c.execute(f"SELECT pcap_file, frame_no FROM {table} WHERE {column}=?",
                     (ident,)).fetchone()
     db.close(cfg.db)
     if row is None:
-        raise SystemExit(f"[error] no existe {kind} id={ident}")
+        raise SystemExit(f"[error] no existe {kind} {ident}")
     return row["pcap_file"], row["frame_no"]
 
 
 def _resolve(cfg, kind, ident, root):
     path, frame = _lookup(cfg, kind, ident)
     if not path:
-        raise SystemExit(f"[error] {kind} id={ident} no tiene pcap asociado "
+        raise SystemExit(f"[error] {kind} {ident} no tiene pcap asociado "
                          f"(¿corriste con --no-pcap o la fila es previa a Fase 2?)")
     if not frame or int(frame) < 1:
-        raise SystemExit(f"[error] {kind} id={ident} no tiene frame_no válido")
+        raise SystemExit(f"[error] {kind} {ident} no tiene frame_no válido")
     if not _inside(path, root):
         raise SystemExit(f"[error] {path} quedó fuera de {root}")
     if not os.path.exists(path):
@@ -51,11 +60,14 @@ def _resolve(cfg, kind, ident, root):
     return os.path.realpath(path), int(frame)
 
 
-def run(cfg, creds_id=None, wifi_id=None, show=False, root=PCAP_ROOT, tool=None):
+def run(cfg, creds_id=None, wifi_id=None, host=None, show=False,
+        root=PCAP_ROOT, tool=None):
     """Abre el frame. show=True usa tshark -V en vez de la GUI."""
-    if (creds_id is None) == (wifi_id is None):
-        raise SystemExit("[error] indicá --creds <id> o --wifi <id>, uno solo")
-    kind, ident = ("creds", creds_id) if creds_id is not None else ("wifi", wifi_id)
+    pedidos = [(k, v) for k, v in (("creds", creds_id), ("wifi", wifi_id),
+                                   ("host", host)) if v is not None]
+    if len(pedidos) != 1:
+        raise SystemExit("[error] indicá --creds <id>, --wifi <id> o --host <ip>")
+    kind, ident = pedidos[0]
     path, frame = _resolve(cfg, kind, ident, root)
 
     if show:

@@ -66,6 +66,7 @@ def build_parser():
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--creds", type=int, help="id de la tabla creds")
     g.add_argument("--wifi", type=int, help="id de la tabla wifi_cred")
+    g.add_argument("--host", help="IP de la tabla hosts")
     s.add_argument("--print", dest="show", action="store_true",
                    help="imprime el frame con tshark en vez de abrir la ventana")
     s.add_argument("--db")
@@ -438,7 +439,8 @@ def _main(argv=None):
 
     if a.cmd == "evidence":
         from . import evidence
-        return evidence.run(cfg, creds_id=a.creds, wifi_id=a.wifi, show=a.show)
+        return evidence.run(cfg, creds_id=a.creds, wifi_id=a.wifi,
+                            host=a.host, show=a.show)
 
     if a.cmd == "hosts":
         from . import sweep

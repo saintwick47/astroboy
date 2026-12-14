@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from .config import BASE
 from .profile import validate
 
+EVIDENCE_FLAGS = {"creds": "--creds", "host": "--host"}
+
 
 def python_executable():
     venv = os.path.join(BASE, ".venv", "bin", "python")
@@ -63,6 +65,7 @@ class GuiState:
     pcap: str = ""
     ssid: str = ""
     creds_host: str = ""
+    evidence_kind: str = "creds"
     evidence_id: str = "1"
 
 
@@ -152,10 +155,16 @@ def build_command(action, st, python=None):
         return args + _db(st)
 
     if action == "evidence":
+        kind = (st.evidence_kind or "creds").strip()
+        flag = EVIDENCE_FLAGS.get(kind)
+        if flag is None:
+            raise ValueError(f"evidence: tipo desconocido '{kind}'")
         ident = str(st.evidence_id).strip()
-        if not ident.isdigit():
+        if not ident:
+            raise ValueError("evidence requiere un id de credencial o una IP")
+        if kind == "creds" and not ident.isdigit():
             raise ValueError("evidence requiere el id de una credencial")
-        return [python, "-m", "redosint", "evidence", "--creds", ident] + _db(st)
+        return [python, "-m", "redosint", "evidence", flag, ident] + _db(st)
 
     if action == "cpe":
         if st.profile == "ghost":

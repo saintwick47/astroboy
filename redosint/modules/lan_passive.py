@@ -34,19 +34,29 @@ def _txt(v):
     return str(v)
 
 
-def _host(c, ip, mac=None, name=None, os_hint=None, create=True):
+def _ev(ev):
+    return ev if ev else (None, None)
+
+
+def _host(c, ip, mac=None, name=None, os_hint=None, create=True, ev=None):
+    """Alta/actualizacion de un nodo. La evidencia del frame es first-wins."""
     if ip_is_noise(ip):
         return
     ip = str(ip).strip()
     if not create:
         if c.execute("SELECT 1 FROM hosts WHERE ip=?", (ip,)).fetchone() is None:
             return
-    c.execute("""INSERT INTO hosts(ip,mac,hostname,os,first_seen,last_seen) VALUES(?,?,?,?,?,?)
+    pcap_file, frame_no = _ev(ev)
+    c.execute("""INSERT INTO hosts(ip,mac,hostname,os,first_seen,last_seen,
+                                   pcap_file,frame_no)
+                 VALUES(?,?,?,?,?,?,?,?)
                  ON CONFLICT(ip) DO UPDATE SET last_seen=excluded.last_seen,
                  hostname=COALESCE(excluded.hostname,hosts.hostname),
                  mac=COALESCE(excluded.mac,hosts.mac),
-                 os=COALESCE(excluded.os,hosts.os)""",
-              (ip, mac, name, os_hint, ts(), ts()))
+                 os=COALESCE(excluded.os,hosts.os),
+                 pcap_file=COALESCE(hosts.pcap_file,excluded.pcap_file),
+                 frame_no=COALESCE(hosts.frame_no,excluded.frame_no)""",
+              (ip, mac, name, os_hint, ts(), ts(), pcap_file, frame_no))
 
 
 def _role(c, ip, role, src):
@@ -75,23 +85,23 @@ def _model(c, ip, value):
               (str(value)[:80], str(ip)))
 
 
-def _arp(c, pkt, gw):
+def _arp(c, pkt, gw, ev=None):
     a = pkt[ARP]
     if a.op not in (1, 2):
         return
     src = str(a.psrc)
     mac = norm_mac(a.hwsrc)
     if src != "0.0.0.0":
-        _host(c, src, mac)
+        _host(c, src, mac, ev=ev)
         _vendor(c, src, vendor(mac))
         if gw and src == gw:
             _role(c, src, "gateway", "arp")
         elif cpe_hint(vendor(mac)):
             _role(c, src, "cpe", "oui")
-    _host(c, a.pdst, create=False)
+    _host(c, a.pdst, create=False, ev=ev)
 
 
-def _dhcp(c, pkt, gw):
+def _dhcp(c, pkt, gw, ev=None):
     d = pkt[DHCP]
     opts = {o[0]: o[1] for o in d.options if isinstance(o, tuple)}
     ip = pkt[BOOTP].yiaddr if pkt.haslayer(BOOTP) else None
@@ -100,33 +110,33 @@ def _dhcp(c, pkt, gw):
     host = _txt(opts["hostname"]) if "hostname" in opts else None
     vc = _txt(opts["vendor_class_id"]) if "vendor_class_id" in opts else None
     mac = norm_mac(pkt[Ether].src) if pkt.haslayer(Ether) else None
-    _host(c, ip, mac, host, vc)
+    _host(c, ip, mac, host, vc, ev=ev)
     if host:
         db.finding_once(c, "info", "Hostname por DHCP", f"{ip} -> {host} ({vc})")
     router = opts.get("router")
     if router:
         router = str(router)
-        _host(c, router, create=False)
+        _host(c, router, create=False, ev=ev)
         _role(c, router, "gateway", "dhcp")
         if gw and router == gw:
             db.finding_once(c, "info", "Gateway confirmado", f"{router} por DHCP")
     domain = opts.get("domain")
     if domain:
-        _host(c, ip, name=f"{host or ''}.{_txt(domain)}".strip("."))
+        _host(c, ip, None, f"{host or ''}.{_txt(domain)}".strip("."), None, ev=ev)
     if vc and cpe_hint(vc):
         _role(c, ip, "cpe", "dhcp-vendor")
 
 
-def _nbns(c, pkt):
+def _nbns(c, pkt, ev=None):
     n = _txt(pkt[NBNSQueryRequest].QUESTION_NAME).strip()
     if not n or n.upper() == "WORKGROUP":
         return
     src = pkt[IP].src if pkt.haslayer(IP) else None
     mac = norm_mac(pkt[Ether].src) if pkt.haslayer(Ether) else None
-    _host(c, src, mac, n, "netbios")
+    _host(c, src, mac, n, "netbios", ev=ev)
 
 
-def _mdns(c, pkt):
+def _mdns(c, pkt, ev=None):
     d = pkt[DNS]
     if d.qr != 1 or not pkt.haslayer(IP):
         return
@@ -138,12 +148,12 @@ def _mdns(c, pkt):
         name = _txt(rr.rrname).rstrip(".")
         low = name.lower()
         if rr.type in (1, 28):
-            _host(c, val, name=name)
+            _host(c, val, None, name, None, ev=ev)
             if cpe_hint(name):
                 _role(c, val, "cpe", "mdns")
         elif rr.type == 12:
             svc = val.rstrip(".").lower()
-            _host(c, src, name=svc)
+            _host(c, src, None, svc, None, ev=ev)
             if any(s in svc for s in MDNS_PRINTER):
                 _role(c, src, "printer", "mdns")
             elif any(s in svc for s in MDNS_NAS):
@@ -153,12 +163,12 @@ def _mdns(c, pkt):
         elif rr.type == 33:
             m = re.search(r"(\d+)\s+(\S+)", val)
             if m:
-                _host(c, src, name=m.group(2).rstrip("."))
+                _host(c, src, None, m.group(2).rstrip("."), None, ev=ev)
                 if cpe_hint(m.group(2)):
                     _role(c, src, "cpe", "mdns-srv")
 
 
-def _ssdp(c, pkt):
+def _ssdp(c, pkt, ev=None):
     raw = _txt(bytes(pkt[Raw]))
     src = pkt[IP].src
     mac = norm_mac(pkt[Ether].src) if pkt.haslayer(Ether) else None
@@ -166,7 +176,7 @@ def _ssdp(c, pkt):
     usn = re.search(r"USN:\s*(.+)", raw, re.I)
     loc = re.search(r"LOCATION:\s*(\S+)", raw, re.I)
     _host(c, src, mac, usn.group(1).strip() if usn else None,
-          srv.group(1).strip() if srv else "upnp")
+          srv.group(1).strip() if srv else "upnp", ev=ev)
     if srv:
         _vendor(c, src, srv.group(1).strip())
         _model(c, src, srv.group(1).strip())
@@ -178,50 +188,49 @@ def _ssdp(c, pkt):
     if loc:
         m = re.search(r"https?://(\d+\.\d+\.\d+\.\d+)", loc.group(1))
         if m:
-            _host(c, m.group(1), create=False)
+            _host(c, m.group(1), create=False, ev=ev)
             _role(c, m.group(1), "cpe", "ssdp-location")
 
 
-def _cdp_lldp(c, pkt):
+def _cdp_lldp(c, pkt, ev=None):
     raw = _txt(bytes(pkt[Raw]))
     m = re.search(r"(?:Device ID|System Name|Port ID)\D+(\S+)", raw)
     if not m:
         return
     src = pkt[IP].src if pkt.haslayer(IP) else None
     mac = norm_mac(pkt[Ether].src) if pkt.haslayer(Ether) else None
-    _host(c, src, mac, m.group(1), "switch-cdp/lldp")
+    _host(c, src, mac, m.group(1), "switch-cdp/lldp", ev=ev)
     _role(c, src, "cpe", "cdp")
 
 
 def handle(c, pkt, gw=None, sink=None):
     """Escribe el frame primero: el pcap es la traza aunque el parser lo ignore."""
-    if sink is not None:
-        sink.write(pkt)
+    ev = sink.write(pkt) if sink is not None else None
     try:
         if pkt.haslayer(ARP):
-            _arp(c, pkt, gw)
+            _arp(c, pkt, gw, ev)
             c.commit()
             return
         if pkt.haslayer(DHCP):
-            _dhcp(c, pkt, gw)
+            _dhcp(c, pkt, gw, ev)
             c.commit()
             return
         if pkt.haslayer(NBNSQueryRequest):
-            _nbns(c, pkt)
+            _nbns(c, pkt, ev)
             c.commit()
             return
         if pkt.haslayer(DNS) and pkt.haslayer(UDP):
-            _mdns(c, pkt)
+            _mdns(c, pkt, ev)
             c.commit()
             return
         if pkt.haslayer(UDP) and pkt.haslayer(Raw) and pkt.haslayer(IP):
             if int(pkt[UDP].dport) == 1900:
-                _ssdp(c, pkt)
+                _ssdp(c, pkt, ev)
                 c.commit()
                 return
             if pkt.haslayer(Ether) and str(pkt[Ether].dst).lower() in (
                     "01:00:0c:cc:cc:cc", "01:80:c2:00:00:0e"):
-                _cdp_lldp(c, pkt)
+                _cdp_lldp(c, pkt, ev)
                 c.commit()
     except Exception:
         log.debug("frame LAN descartado", exc_info=True)

@@ -127,6 +127,9 @@ class TestEvidence(unittest.TestCase):
                   ("smb", "10.0.0.5", self.path, 2))
         c.execute("INSERT INTO wifi_cred(kind,bssid,pcap_file,frame_no) VALUES(?,?,?,?)",
                   ("pmkid", "02:00:00:00:00:02", self.path, 3))
+        c.execute("INSERT INTO hosts(ip,pcap_file,frame_no) VALUES(?,?,?)",
+                  ("10.0.0.5", self.path, 2))
+        c.execute("INSERT INTO hosts(ip) VALUES('10.0.0.8')")
         c.execute("INSERT INTO creds(proto,host) VALUES(?,?)", ("http", "10.0.0.9"))
         c.commit()
         self.addCleanup(db.close, self.cfg.db)
@@ -145,6 +148,21 @@ class TestEvidence(unittest.TestCase):
             evidence.run(self.cfg, wifi_id=1, root=self.root, tool="/usr/bin/wireshark")
         argv = popen.call_args.args[0]
         self.assertEqual(argv[argv.index("-g") + 1], "3")
+
+    def test_host_usa_la_ip(self):
+        with mock.patch("redosint.evidence.subprocess.Popen") as popen:
+            evidence.run(self.cfg, host="10.0.0.5", root=self.root,
+                         tool="/usr/bin/wireshark")
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv[argv.index("-g") + 1], "2")
+
+    def test_host_sin_pcap(self):
+        with self.assertRaises(SystemExit):
+            evidence.run(self.cfg, host="10.0.0.8", root=self.root)
+
+    def test_host_inexistente(self):
+        with self.assertRaises(SystemExit):
+            evidence.run(self.cfg, host="10.0.0.99", root=self.root)
 
     def test_print_usa_tshark(self):
         with mock.patch("redosint.evidence.subprocess.call", return_value=0) as call:
@@ -187,6 +205,8 @@ class TestEvidence(unittest.TestCase):
             evidence.run(self.cfg, root=self.root)
         with self.assertRaises(SystemExit):
             evidence.run(self.cfg, creds_id=1, wifi_id=1, root=self.root)
+        with self.assertRaises(SystemExit):
+            evidence.run(self.cfg, creds_id=1, host="10.0.0.5", root=self.root)
 
 
 if __name__ == "__main__":

@@ -90,6 +90,7 @@ class App:
         self.wordlist = tk.StringVar()
         self.pcap = tk.StringVar()
         self.ssid = tk.StringVar()
+        self.evidence_kind = tk.StringVar(value="creds")
         self.evidence_id = tk.StringVar(value="1")
         self.preview = tk.StringVar(value="")
 
@@ -237,11 +238,11 @@ class App:
                         variable=self.show_secrets).grid(
                             row=5, column=2, columnspan=2, sticky="w", padx=6, pady=3)
 
-        nb = ttk.Notebook(self.root)
-        nb.grid(row=3, column=0, sticky="nsew", padx=10, pady=4)
+        self.nb = ttk.Notebook(self.root)
+        self.nb.grid(row=3, column=0, sticky="nsew", padx=10, pady=4)
 
-        self.tree = ttk.Treeview(nb, columns=("role", "kind", "id", "label",
-                                              "provider", "creds", "score"),
+        self.tree = ttk.Treeview(self.nb, columns=("role", "kind", "id", "label",
+                                                   "provider", "creds", "score"),
                                  show="headings", height=12)
         for col, title, width in (("role", "Rol", 90), ("kind", "Tipo", 70),
                                   ("id", "IP / MAC", 150), ("label", "Nombre", 200),
@@ -251,17 +252,18 @@ class App:
             self.tree.column(col, width=width, anchor="w")
         self.tree.tag_configure("cand", background="#1d3348")
         self.tree.tag_configure("gw", background="#3a2a12")
-        sb = ttk.Scrollbar(nb, orient="vertical", command=self.tree.yview)
+        self.tree.bind("<Double-1>", lambda _e: self.run_evidence())
+        sb = ttk.Scrollbar(self.nb, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
-        frame1 = ttk.Frame(nb)
+        frame1 = ttk.Frame(self.nb)
         frame1.columnconfigure(0, weight=1)
         frame1.rowconfigure(0, weight=1)
         self.tree.grid(in_=frame1, row=0, column=0, sticky="nsew")
         sb.grid(in_=frame1, row=0, column=1, sticky="ns")
-        nb.add(frame1, text="Nodos")
+        self.nb.add(frame1, text="Nodos")
 
-        self.ctree = ttk.Treeview(nb, columns=("id", "proto", "host", "user",
-                                               "secret", "hits", "last"),
+        self.ctree = ttk.Treeview(self.nb, columns=("id", "proto", "host", "user",
+                                                    "secret", "hits", "last"),
                                   show="headings", height=12)
         for col, title, width in (("id", "ID", 50), ("proto", "Proto", 100),
                                   ("host", "Host", 150), ("user", "Usuario", 170),
@@ -270,14 +272,14 @@ class App:
             self.ctree.heading(col, text=title)
             self.ctree.column(col, width=width, anchor="w")
         self.ctree.bind("<Double-1>", lambda _e: self.run_evidence())
-        sb2 = ttk.Scrollbar(nb, orient="vertical", command=self.ctree.yview)
+        sb2 = ttk.Scrollbar(self.nb, orient="vertical", command=self.ctree.yview)
         self.ctree.configure(yscrollcommand=sb2.set)
-        frame2 = ttk.Frame(nb)
+        frame2 = ttk.Frame(self.nb)
         frame2.columnconfigure(0, weight=1)
         frame2.rowconfigure(0, weight=1)
         self.ctree.grid(in_=frame2, row=0, column=0, sticky="nsew")
         sb2.grid(in_=frame2, row=0, column=1, sticky="ns")
-        nb.add(frame2, text="Credenciales")
+        self.nb.add(frame2, text="Credenciales")
 
         logf = ttk.LabelFrame(self.root, text="Salida")
         logf.grid(row=4, column=0, sticky="nsew", padx=10, pady=4)
@@ -371,6 +373,7 @@ class App:
             potfile=self.potfile.get().strip(),
             wordlist=self.wordlist.get().strip(),
             pcap=self.pcap.get().strip(), ssid=self.ssid.get().strip(),
+            evidence_kind=self.evidence_kind.get(),
             evidence_id=self.evidence_id.get().strip())
 
     # ---------------------------------------------------------------- permisos
@@ -430,16 +433,30 @@ class App:
         self._launch(cmd, "repair")
 
     def run_evidence(self):
-        """Abre el frame de la credencial seleccionada."""
-        sel = self.ctree.selection()
-        if not sel:
-            messagebox.showwarning("redosint",
-                                   "Elegí una credencial en la pestaña Credenciales.")
-            return
-        values = self.ctree.item(sel[0], "values")
-        if not values or not str(values[0]).isdigit():
-            return
-        self.evidence_id.set(str(values[0]))
+        """Abre el frame de la fila seleccionada: credencial o nodo host."""
+        if self.nb.index(self.nb.select()) == 1:
+            sel = self.ctree.selection()
+            if not sel:
+                messagebox.showwarning("redosint",
+                                       "Elegí una credencial en la pestaña Credenciales.")
+                return
+            values = self.ctree.item(sel[0], "values")
+            if not values or not str(values[0]).isdigit():
+                return
+            self.evidence_kind.set("creds")
+            self.evidence_id.set(str(values[0]))
+        else:
+            sel = self.tree.selection()
+            if not sel:
+                messagebox.showwarning("redosint", "Elegí un nodo en la pestaña Nodos.")
+                return
+            values = self.tree.item(sel[0], "values")
+            if not values or str(values[1]) != "host":
+                messagebox.showwarning(
+                    "redosint", "Solo los nodos de tipo host tienen frame asociado.")
+                return
+            self.evidence_kind.set("host")
+            self.evidence_id.set(str(values[2]))
         self.run_action("evidence")
 
     # ---------------------------------------------------------------- acciones
@@ -448,7 +465,7 @@ class App:
         btn.configure(state="normal" if self.profile.get() != "ghost" else "disabled")
 
     def _missing(self, action):
-        need = {"crack": "hashcat", "export": "hcxtool"}
+        need = {"crack": "hashcat", "export": "hcxhashtool"}
         binary = need.get(action)
         if binary and shutil.which(binary) is None:
             messagebox.showwarning(
@@ -523,7 +540,7 @@ class App:
         m = CRED_LINE.match(text)
         if not m:
             return
-        rest = re.split(r"\s{2,}", m.group(4).strip())
+        rest = re.split(r"\s{2,}", text.strip())
         user = rest[0] if rest else ""
         secret = rest[1] if len(rest) > 1 else ""
         hits = rest[2] if len(rest) > 2 else ""

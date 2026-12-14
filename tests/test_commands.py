@@ -98,6 +98,13 @@ class TestCommands(unittest.TestCase):
             self.assertEqual(cmd[0:3], ["py", "-m", "redosint"])
             p.parse_args(cmd[3:])
 
+    def test_evidence_host(self):
+        a = build_parser().parse_args(["evidence", "--host", "10.0.0.5"])
+        self.assertEqual(a.cmd, "evidence")
+        self.assertEqual(a.host, "10.0.0.5")
+        self.assertIsNone(a.creds)
+        self.assertIsNone(a.wifi)
+
     def test_parser_gui_menu(self):
         p = build_parser()
         self.assertEqual(p.parse_args(["gui"]).cmd, "gui")

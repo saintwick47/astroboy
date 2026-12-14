@@ -232,6 +232,16 @@ def _migrate_6(c):
     c.execute("CREATE INDEX IF NOT EXISTS idx_hosts_role ON hosts(role)")
 
 
+def _migrate_7(c):
+    """Evidencia de frame en hosts: de que pcap salio cada nodo.
+
+    Igual que en creds: first-wins, la fila conserva el primer frame que la
+    origino y no se pisa con las repeticiones.
+    """
+    for column, decl in (("pcap_file", "TEXT"), ("frame_no", "INTEGER")):
+        _add_column(c, "hosts", column, decl)
+
+
 # Cada migracion es (version, funcion). Se aplican en orden y solo una vez.
 # Regla: nunca editar una migracion ya publicada; agregar la siguiente.
 MIGRATIONS = [
@@ -241,6 +251,7 @@ MIGRATIONS = [
     (4, _migrate_4),
     (5, _migrate_5),
     (6, _migrate_6),
+    (7, _migrate_7),
 ]
 
 

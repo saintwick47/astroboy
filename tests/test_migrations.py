@@ -53,7 +53,8 @@ class TestMigrations(unittest.TestCase):
             self.assertIn(col, db.columns(c, "wifi_cred"))
         self.assertIn("id", db.columns(c, "probes"))
         self.assertIn("hits", db.columns(c, "probes"))
-        for col in ("role", "role_src", "model", "vendor", "http_title", "ports"):
+        for col in ("role", "role_src", "model", "vendor", "http_title", "ports",
+                    "pcap_file", "frame_no"):
             self.assertIn(col, db.columns(c, "hosts"))
 
     def test_migra_base_vieja(self):
@@ -82,6 +83,26 @@ class TestMigrations(unittest.TestCase):
         self.assertIsNotNone(c.execute("SELECT fp FROM creds").fetchone()[0])
         self.assertIn("id", db.columns(c, "probes"))
         self.assertEqual(c.execute("SELECT COUNT(*) FROM probes").fetchone()[0], 1)
+
+    def test_hosts_gana_evidencia_sin_inventar(self):
+        """La v7 agrega columnas; las filas viejas quedan con NULL, no se rellenan."""
+        p = self._path()
+        raw = sqlite3.connect(p)
+        self.addCleanup(raw.close)
+        raw.executescript(OLD_SCHEMA)
+        raw.execute("INSERT INTO hosts(ip,hostname) VALUES('10.0.0.5','router')")
+        raw.execute("PRAGMA user_version=0")
+        raw.commit()
+        raw.close()
+
+        c = db.conn(p)
+        self.assertEqual(db.schema_version(c), LATEST)
+        self.assertIn("pcap_file", db.columns(c, "hosts"))
+        self.assertIn("frame_no", db.columns(c, "hosts"))
+        row = c.execute("SELECT pcap_file, frame_no, hostname FROM hosts").fetchone()
+        self.assertIsNone(row["pcap_file"])
+        self.assertIsNone(row["frame_no"])
+        self.assertEqual(row["hostname"], "router")
 
     def test_smb_identidad_estable(self):
         from scapy.layers.ntlm import NTLM_AUTHENTICATE
