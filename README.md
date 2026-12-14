@@ -1,3 +1,8 @@
+<!--
+Archivo: README.md
+Ruta: README.md
+-->
+
 # redosint
 
 Auditoría pasiva de redes + OSINT de sector para pentesting autorizado.
@@ -216,7 +221,7 @@ nueva, hacé backup del archivo.
 Cubren flags, migraciones (incluida la ventana de crash y concurrencia), dedupe,
 cifrado, NTLM Type 2/3, muestreo de prefijos, reporte, EAP, canal/frecuencia,
 probe response, mDNS/ARP, perfiles GHOST/SHADOW y construcción de paquetes
-LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 155 tests.
+LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 163 tests.
 
 ## OPSEC
 

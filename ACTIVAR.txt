@@ -1,3 +1,5 @@
+# Archivo: ACTIVAR.txt
+# Ruta: ACTIVAR.txt
 # ACTIVAR EL ENTORNO
 
 Abrí una terminal y ejecutá:

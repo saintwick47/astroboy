@@ -1,3 +1,5 @@
+# Archivo: requirements.txt
+# Ruta: requirements.txt
 scapy>=2.5.0,<3.0
 cryptography>=42.0.0
 requests>=2.31.0

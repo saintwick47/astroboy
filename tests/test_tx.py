@@ -1,3 +1,5 @@
+# Archivo: test_tx.py
+# Ruta: tests/test_tx.py
 import unittest
 
 from redosint import commands

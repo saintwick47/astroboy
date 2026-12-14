@@ -1,3 +1,5 @@
+# Archivo: test_wiring.py
+# Ruta: tests/test_wiring.py
 import os
 import tempfile
 import unittest

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Archivo: publish.sh
+# Ruta: scripts/publish.sh
 # Publica una copia saneada de redosint en el repo publico.
 # Uso: ./scripts/publish.sh ["mensaje del commit"]
 set -euo pipefail

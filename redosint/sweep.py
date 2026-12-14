@@ -1,3 +1,5 @@
+# Archivo: sweep.py
+# Ruta: redosint/sweep.py
 """Barrido pasivo de nodos (GHOST): inventario, roles y candidatos. No emite."""
 
 import contextlib

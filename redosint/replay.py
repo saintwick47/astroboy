@@ -1,3 +1,5 @@
+# Archivo: replay.py
+# Ruta: redosint/replay.py
 """Replay offline de un pcap por los parsers EAPOL/MSCHAPv2."""
 
 import logging

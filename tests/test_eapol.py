@@ -1,12 +1,14 @@
+# Archivo: test_eapol.py
+# Ruta: tests/test_eapol.py
 import os
 import tempfile
 import unittest
 
-from scapy.all import Raw
+from scapy.all import Raw, rdpcap
 from scapy.layers.dot11 import Dot11, RadioTap
 from scapy.layers.eap import EAPOL
 
-from redosint import db
+from redosint import capture, db
 from redosint.config import Cfg
 from redosint.modules import eapol as E
 
@@ -105,6 +107,18 @@ class TestEapol(unittest.TestCase):
         self.assertIsNotNone(line)
         self.assertEqual(line.split("*")[5], "436f6f70")
         self.assertEqual(line.split("*")[8], "00")
+
+    def test_sink_guarda_pcap_y_frame(self):
+        c, cfg, state, stats = self._ctx()
+        root = tempfile.mkdtemp()
+        sink = capture.Sink(1, "mon0", linktype=capture.LINK_RADIOTAP, root=root)
+        self.addCleanup(sink.close)
+        E.handle(c, frame(0x008a, 1, AN, key_data=E.KDE_PMKID + PMKID),
+                 cfg, state, stats, sink=sink)
+        row = c.execute("SELECT pcap_file, frame_no FROM wifi_cred WHERE kind='pmkid'").fetchone()
+        self.assertEqual(row["frame_no"], 1)
+        self.assertEqual(len(rdpcap(row["pcap_file"])), 1)
+        sink.close()
 
     def test_pmkid_line(self):
         c, cfg, state, stats = self._ctx()

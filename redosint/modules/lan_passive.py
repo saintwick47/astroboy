@@ -1,3 +1,5 @@
+# Archivo: lan_passive.py
+# Ruta: redosint/modules/lan_passive.py
 """Escucha pasiva de LAN: inventario de nodos, rol y huella de CPE. No emite."""
 
 import logging

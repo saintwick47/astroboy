@@ -1,3 +1,5 @@
+# Archivo: creds.py
+# Ruta: redosint/modules/creds.py
 import base64
 import logging
 import re

@@ -1,3 +1,5 @@
+# Archivo: capture.py
+# Ruta: redosint/capture.py
 """Escritura de evidencia en pcap, con rotacion y numeracion de frame.
 
 Un sink por sniffer. El frame se escribe antes de parsear y devuelve el par
@@ -5,6 +7,9 @@ Un sink por sniffer. El frame se escribe antes de parsear y devuelve el par
 
 scapy 2.8: PcapWriter ya escribe el header en el constructor cuando recibe
 linktype; write_header(pkt) es el hook por paquete, no un inicializador.
+
+Cada sniffer tiene su propio sink y su propio hilo de callback; el writer no se
+comparte entre hilos. El tag separa los archivos por modulo.
 """
 
 import logging
@@ -39,9 +44,10 @@ class Sink:
 
     def __init__(self, run_id, iface, linktype=LINK_ETHERNET, root=PCAP_DIR,
                  max_bytes=DEFAULT_MAX_BYTES,
-                 rotate_seconds=DEFAULT_ROTATE_SECONDS, enabled=True):
+                 rotate_seconds=DEFAULT_ROTATE_SECONDS, enabled=True, tag=""):
         self.run_id = run_id
         self.iface = iface
+        self.tag = tag
         self.linktype = linktype
         self.root = root
         self.max_bytes = max(4096, int(max_bytes))
@@ -61,8 +67,11 @@ class Sink:
 
     # ---------------------------------------------------------------- interno
     def _name(self, seq):
-        return os.path.join(
-            self.root, f"{int(self.run_id or 0):06d}-{seq:04d}-{_safe(self.iface)}.pcap")
+        parts = [f"{int(self.run_id or 0):06d}", f"{seq:04d}"]
+        if self.tag:
+            parts.append(_safe(self.tag))
+        parts.append(_safe(self.iface))
+        return os.path.join(self.root, "-".join(parts) + ".pcap")
 
     def _open(self):
         self.seq += 1
@@ -123,8 +132,8 @@ class Sink:
             self._writer = None
         if self.enabled and self.root:
             ownership.give_back(self.root)
-        log.info("pcap cerrado archivos=%s frames=%s errores=%s",
-                 self.files, self.frames, self.errors)
+        log.info("pcap cerrado archivo=%s archivos=%s frames=%s errores=%s",
+                 self.path, self.files, self.frames, self.errors)
         if self.errors:
             print(f"[pcap] {self.errors} frame(s) sin escribir; ver log")
 

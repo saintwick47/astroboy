@@ -1,3 +1,5 @@
+# Archivo: test_migrations.py
+# Ruta: tests/test_migrations.py
 import os
 import sqlite3
 import tempfile

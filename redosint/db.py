@@ -1,3 +1,5 @@
+# Archivo: db.py
+# Ruta: redosint/db.py
 import atexit
 import os
 import sqlite3

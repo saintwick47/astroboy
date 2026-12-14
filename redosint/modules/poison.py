@@ -1,3 +1,5 @@
+# Archivo: poison.py
+# Ruta: redosint/modules/poison.py
 import logging
 import threading
 

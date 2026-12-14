@@ -1,3 +1,5 @@
+# Archivo: report.py
+# Ruta: redosint/modules/report.py
 import csv
 import html
 import json

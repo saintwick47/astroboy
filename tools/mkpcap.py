@@ -1,3 +1,5 @@
+# Archivo: mkpcap.py
+# Ruta: tools/mkpcap.py
 import hashlib, hmac, os, sys
 from scapy.all import RadioTap, Dot11, LLC, SNAP, Raw, wrpcap
 

@@ -1,13 +1,15 @@
+# Archivo: test_mschapv2.py
+# Ruta: tests/test_mschapv2.py
 import hashlib
 import os
 import tempfile
 import unittest
 
-from scapy.all import Raw
+from scapy.all import Raw, rdpcap
 from scapy.layers.dot11 import Dot11, RadioTap
 from scapy.layers.eap import EAP
 
-from redosint import db
+from redosint import capture, db
 from redosint.config import Cfg
 from redosint.modules import mschapv2 as M
 
@@ -53,6 +55,18 @@ class TestMschapv2(unittest.TestCase):
     def _expected(self, user="juan"):
         challenge = hashlib.sha1(PEER + AUTH + user.encode()).digest()[:8]
         return f"{user}::::{NT.hex()}:{challenge.hex()}"
+
+    def test_sink_guarda_pcap_y_frame(self):
+        c, cfg, state, stats = self._ctx()
+        root = tempfile.mkdtemp()
+        sink = capture.Sink(1, "mon0", linktype=capture.LINK_RADIOTAP, root=root)
+        self.addCleanup(sink.close)
+        M.handle(c, challenge(), cfg, state, stats, sink=sink)
+        M.handle(c, response(), cfg, state, stats, sink=sink)
+        row = c.execute("SELECT pcap_file, frame_no FROM wifi_cred WHERE kind='mschap'").fetchone()
+        self.assertEqual(row["frame_no"], 2)
+        self.assertEqual(len(rdpcap(row["pcap_file"])), 2)
+        sink.close()
 
     def test_linea_5500(self):
         c, cfg, state, stats = self._ctx()

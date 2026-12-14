@@ -1,3 +1,5 @@
+# Archivo: selftest.py
+# Ruta: redosint/selftest.py
 """Selftest de captura pasiva. No emite: solo escucha y valida radiotap/EAPOL."""
 
 import time

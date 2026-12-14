@@ -1,3 +1,5 @@
+# Archivo: ci.yml
+# Ruta: .github/workflows/ci.yml
 name: CI
 
 on:

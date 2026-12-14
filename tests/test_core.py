@@ -1,3 +1,5 @@
+# Archivo: test_core.py
+# Ruta: tests/test_core.py
 import os
 import shutil
 import stat

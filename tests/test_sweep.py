@@ -1,3 +1,5 @@
+# Archivo: test_sweep.py
+# Ruta: tests/test_sweep.py
 import os
 import re
 import tempfile

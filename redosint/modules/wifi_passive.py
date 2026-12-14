@@ -1,3 +1,5 @@
+# Archivo: wifi_passive.py
+# Ruta: redosint/modules/wifi_passive.py
 import logging
 import sys
 import threading
@@ -70,7 +72,10 @@ def _upsert_client(c, mac, now):
               (mac, vendor(mac), now, now))
 
 
-def handle(c, pkt):
+def handle(c, pkt, sink=None):
+    pcap_file = frame_no = None
+    if sink is not None:
+        pcap_file, frame_no = sink.write(pkt)
     try:
         d = pkt.getlayer(Dot11)
         if d is None:
@@ -96,14 +101,18 @@ def handle(c, pkt):
                         continue
                 ch = freq_to_channel(freq)
             crypto_kind = _crypto(pkt)
-            c.execute("""INSERT INTO bssid(bssid,ssid,hidden,channel,crypto,vendor,first_seen,last_seen)
-                         VALUES(?,?,?,?,?,?,?,?)
+            c.execute("""INSERT INTO bssid(bssid,ssid,hidden,channel,crypto,vendor,
+                                               first_seen,last_seen,pcap_file,frame_no)
+                         VALUES(?,?,?,?,?,?,?,?,?,?)
                          ON CONFLICT(bssid) DO UPDATE SET last_seen=excluded.last_seen,
                          ssid=CASE WHEN excluded.ssid<>'' THEN excluded.ssid ELSE bssid.ssid END,
                          hidden=CASE WHEN excluded.ssid<>'' THEN 0 ELSE bssid.hidden END,
                          channel=COALESCE(excluded.channel,bssid.channel),
-                         crypto=COALESCE(excluded.crypto,bssid.crypto)""",
-                      (b, ssid, hidden, ch, crypto_kind, vendor(b), now, now))
+                         crypto=COALESCE(excluded.crypto,bssid.crypto),
+                         pcap_file=COALESCE(bssid.pcap_file,excluded.pcap_file),
+                         frame_no=COALESCE(bssid.frame_no,excluded.frame_no)""",
+                      (b, ssid, hidden, ch, crypto_kind, vendor(b), now, now,
+                       pcap_file, frame_no))
             if hidden:
                 db.finding_once(c, "low", "SSID oculto", f"{b} ({vendor(b)}) emite beacon sin SSID")
             if crypto_kind in ("WEP", "abierta"):
@@ -160,7 +169,9 @@ def handle(c, pkt):
                     if isinstance(ident, bytes):
                         ident = ident.decode("utf-8", "replace")
                     mac = norm_mac(d.addr2)
-                    c.execute("INSERT INTO eap(identity,mac,ts) VALUES(?,?,?)", (str(ident), mac, now))
+                    c.execute("INSERT INTO eap(identity,mac,ts,pcap_file,frame_no) "
+                              "VALUES(?,?,?,?,?)", (str(ident), mac, now,
+                                                   pcap_file, frame_no))
                     db.finding_once(c, "high", "Identidad EAP expuesta", f"{ident} desde {mac}")
                     c.commit()
     except Exception:
@@ -168,9 +179,9 @@ def handle(c, pkt):
 
 
 
-def start(cfg, stop):
+def start(cfg, stop, sink=None):
     c = db.conn(cfg.db, "wifi")
-    prn = lambda pkt: handle(c, pkt)
+    prn = lambda pkt: handle(c, pkt, sink)
     if cfg.mon and sys.platform != "linux":
         sniffer = AsyncSniffer(iface=cfg.mon, prn=prn, store=0, monitor=True)
     else:

@@ -1,3 +1,5 @@
+# Archivo: commands.py
+# Ruta: redosint/commands.py
 """Construccion de comandos compartida por GUI, menu y tests."""
 
 import os

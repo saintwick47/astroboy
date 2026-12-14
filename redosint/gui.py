@@ -1,3 +1,5 @@
+# Archivo: gui.py
+# Ruta: redosint/gui.py
 """Interfaz de ventana (Tkinter) para redosint."""
 
 import logging

@@ -1,3 +1,5 @@
+# Archivo: test_profile.py
+# Ruta: tests/test_profile.py
 import unittest
 from unittest import mock
 

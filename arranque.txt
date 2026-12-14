@@ -1,3 +1,5 @@
+# Archivo: arranque.txt
+# Ruta: arranque.txt
 # Arranque rapido (copiar y pegar)
 
 # 0) interfaz (ventana o menú)

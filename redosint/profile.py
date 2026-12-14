@@ -1,3 +1,5 @@
+# Archivo: profile.py
+# Ruta: redosint/profile.py
 from enum import Enum
 
 

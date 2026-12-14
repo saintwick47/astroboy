@@ -1,3 +1,5 @@
+# Archivo: ntlm.py
+# Ruta: redosint/ntlm.py
 """Parseo minimo de NTLMSSP para extraer Type 2 (challenge) y Type 3 (respuesta).
 
 No asume offsets fijos dentro del paquete: escanea la firma y valida limites.

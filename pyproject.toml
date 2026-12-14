@@ -1,3 +1,5 @@
+# Archivo: pyproject.toml
+# Ruta: pyproject.toml
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"

@@ -1,3 +1,5 @@
+# Archivo: sector.py
+# Ruta: redosint/modules/sector.py
 import logging
 
 from .. import db

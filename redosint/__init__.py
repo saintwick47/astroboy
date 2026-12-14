@@ -1,3 +1,5 @@
+# Archivo: __init__.py
+# Ruta: redosint/__init__.py
 """redosint — auditoria pasiva de redes + OSINT de sector."""
 
 import warnings

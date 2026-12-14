@@ -1,3 +1,5 @@
+# Archivo: evidence.py
+# Ruta: redosint/evidence.py
 """Abre un frame de evidencia en Wireshark, o lo imprime con tshark."""
 
 import os

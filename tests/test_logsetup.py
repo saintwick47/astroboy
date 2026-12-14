@@ -1,3 +1,5 @@
+# Archivo: test_logsetup.py
+# Ruta: tests/test_logsetup.py
 import logging
 import os
 import stat

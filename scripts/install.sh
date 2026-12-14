@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Archivo: install.sh
+# Ruta: scripts/install.sh
 # Instalacion SIN sudo: crea el venv del proyecto e instala el paquete en modo editable.
 #
 # Niveles de dependencia:

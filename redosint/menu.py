@@ -1,3 +1,5 @@
+# Archivo: menu.py
+# Ruta: redosint/menu.py
 """Menu de texto para elegir acciones sin recordar flags."""
 
 import os

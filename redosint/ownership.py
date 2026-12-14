@@ -1,3 +1,5 @@
+# Archivo: ownership.py
+# Ruta: redosint/ownership.py
 """Devuelve la propiedad de los archivos al usuario real tras correr con root.
 
 Bajo pkexec o sudo el proceso es root, pero los archivos deben quedar del

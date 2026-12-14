@@ -1,3 +1,5 @@
+# Archivo: hashcat_export.py
+# Ruta: redosint/modules/hashcat_export.py
 """Exportacion de wifi_cred a hashcat 22000/5500 y wrapper de crack/show."""
 
 import logging

@@ -1,3 +1,5 @@
+# Archivo: eapol.py
+# Ruta: redosint/modules/eapol.py
 """Parser pasivo de EAPOL-Key: PMKID (WPA*01) y 4-way (WPA*02).
 
 No emite. Extrae por offsets con chequeo de limites y descarta lo que no
@@ -101,40 +103,45 @@ def _pmkid_from_kde(key_data):
     return key_data[i + len(KDE_PMKID):i + len(KDE_PMKID) + 16]
 
 
-def _store_pmkid(c, cfg, bssid, sta, pmkid, essid, line, stats):
+def _store_pmkid(c, cfg, bssid, sta, pmkid, essid, line, stats,
+                 pcap_file=None, frame_no=None):
     now = ts()
     c.execute("""
         INSERT INTO wifi_cred(kind,bssid,sta,essid_hex,pmkid,line,hashcat_mode,
-                              run_id,hits,first_ts,last_ts)
-        VALUES('pmkid',?,?,?,?,?,22000,?,1,?,?)
+                              run_id,hits,first_ts,last_ts,pcap_file,frame_no)
+        VALUES('pmkid',?,?,?,?,?,22000,?,1,?,?,?,?)
         ON CONFLICT(pmkid) WHERE kind='pmkid' DO UPDATE SET
             hits=wifi_cred.hits+1,
             last_ts=excluded.last_ts,
             line=COALESCE(excluded.line, wifi_cred.line),
-            essid_hex=COALESCE(excluded.essid_hex, wifi_cred.essid_hex)
+            essid_hex=COALESCE(excluded.essid_hex, wifi_cred.essid_hex),
+            pcap_file=COALESCE(wifi_cred.pcap_file, excluded.pcap_file),
+            frame_no=COALESCE(wifi_cred.frame_no, excluded.frame_no)
     """, (bssid, sta, essid, pmkid, line,
-          getattr(cfg, "run_id", None), now, now))
+          getattr(cfg, "run_id", None), now, now, pcap_file, frame_no))
     stats["pmkid"] += 1
     if line:
         stats["line_ok"] += 1
 
 
 def _store_eapol(c, cfg, bssid, sta, essid, ap_nonce, sta_nonce, replay,
-                 mic, eapol_hex, line, stats):
+                 mic, eapol_hex, line, stats, pcap_file=None, frame_no=None):
     now = ts()
     c.execute("""
         INSERT INTO wifi_cred(kind,bssid,sta,essid_hex,ap_nonce,sta_nonce,
                               replay,mic,eapol_hex,line,hashcat_mode,run_id,
-                              hits,first_ts,last_ts)
-        VALUES('eapol',?,?,?,?,?,?,?,?,?,22000,?,1,?,?)
+                              hits,first_ts,last_ts,pcap_file,frame_no)
+        VALUES('eapol',?,?,?,?,?,?,?,?,?,22000,?,1,?,?,?,?)
         ON CONFLICT(bssid,sta,ap_nonce,replay) WHERE kind='eapol' DO UPDATE SET
             hits=wifi_cred.hits+1,
             last_ts=excluded.last_ts,
             mic=excluded.mic,
             eapol_hex=excluded.eapol_hex,
-            line=COALESCE(excluded.line, wifi_cred.line)
+            line=COALESCE(excluded.line, wifi_cred.line),
+            pcap_file=COALESCE(wifi_cred.pcap_file, excluded.pcap_file),
+            frame_no=COALESCE(wifi_cred.frame_no, excluded.frame_no)
     """, (bssid, sta, essid, ap_nonce, sta_nonce, int(replay), mic, eapol_hex,
-          line, getattr(cfg, "run_id", None), now, now))
+          line, getattr(cfg, "run_id", None), now, now, pcap_file, frame_no))
     stats["eapol"] += 1
     if line:
         stats["line_ok"] += 1
@@ -209,7 +216,10 @@ def _commit(c, state, force=False):
         state["last_commit"] = now
 
 
-def handle(c, pkt, cfg, state, stats=None):
+def handle(c, pkt, cfg, state, stats=None, sink=None):
+    pcap_file = frame_no = None
+    if sink is not None:
+        pcap_file, frame_no = sink.write(pkt)
     stats = stats if stats is not None else reset_stats()
     d = pkt.getlayer(Dot11)
     if d is None:
@@ -265,14 +275,16 @@ def handle(c, pkt, cfg, state, stats=None):
         if pmkid:
             pmkid_hex = pmkid.hex()
             line = _pmkid_line(pmkid_hex, bssid, sta, essid) if essid else None
-            _store_pmkid(c, cfg, bssid, sta, pmkid_hex, essid, line, stats)
+            _store_pmkid(c, cfg, bssid, sta, pmkid_hex, essid, line, stats,
+                         pcap_file, frame_no)
     elif ack and mic_bit:
         stats["msg3"] += 1
         pmkid = _pmkid_from_kde(key_data)
         if pmkid:
             pmkid_hex = pmkid.hex()
             line = _pmkid_line(pmkid_hex, bssid, sta, essid) if essid else None
-            _store_pmkid(c, cfg, bssid, sta, pmkid_hex, essid, line, stats)
+            _store_pmkid(c, cfg, bssid, sta, pmkid_hex, essid, line, stats,
+                         pcap_file, frame_no)
         m2 = state["m2"].get((bssid, sta))
         if not m2:
             stats["msg3_sin_m2"] += 1
@@ -281,7 +293,8 @@ def handle(c, pkt, cfg, state, stats=None):
                                 m2["eapol"], "00")
                     if essid else None)
             _store_eapol(c, cfg, bssid, sta, essid, nonce_hex, m2["snonce"],
-                         m2["replay"], m2["mic"], m2["eapol"], line, stats)
+                         m2["replay"], m2["mic"], m2["eapol"], line, stats,
+                         pcap_file, frame_no)
     else:
         keydata_len = int.from_bytes(eapol[OFF_KEYDATA_LEN:OFF_KEYDATA_LEN + 2], "big")
         # M2 puede no traer key data; el SNonce distingue de M4 (nonce cero).
@@ -299,20 +312,21 @@ def handle(c, pkt, cfg, state, stats=None):
                                     eapol_hex, "00")
                         if essid else None)
                 _store_eapol(c, cfg, bssid, sta, essid, m1["anonce"], nonce_hex,
-                             replay, mic, eapol_hex, line, stats)
+                             replay, mic, eapol_hex, line, stats,
+                             pcap_file, frame_no)
         else:
             stats["msg4"] += 1
     _commit(c, state)
 
 
-def start(cfg, stop):
+def start(cfg, stop, sink=None):
     c = db.conn(cfg.db, "eapol")
     state = {"m1": {}, "m2": {}, "m1_latest": {},
              "pending": 0, "last_commit": time.monotonic()}
     stats = reset_stats()
     def _prn(pkt):
         try:
-            handle(c, pkt, cfg, state, stats)
+            handle(c, pkt, cfg, state, stats, sink)
         except Exception:
             stats["error"] += 1
             log.exception("error procesando frame EAPOL")

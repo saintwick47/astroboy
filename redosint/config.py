@@ -1,3 +1,5 @@
+# Archivo: config.py
+# Ruta: redosint/config.py
 import os
 from dataclasses import dataclass, field
 

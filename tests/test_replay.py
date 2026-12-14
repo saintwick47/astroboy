@@ -1,3 +1,5 @@
+# Archivo: test_replay.py
+# Ruta: tests/test_replay.py
 import os
 import tempfile
 import unittest

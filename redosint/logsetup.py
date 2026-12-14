@@ -1,3 +1,5 @@
+# Archivo: logsetup.py
+# Ruta: redosint/logsetup.py
 """Configuracion central de logging: archivo rotativo + consola + crash hooks."""
 
 import atexit

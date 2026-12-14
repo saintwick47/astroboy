@@ -1,3 +1,5 @@
+# Archivo: cli.py
+# Ruta: redosint/cli.py
 import argparse
 import contextlib
 import logging

@@ -1,3 +1,5 @@
+# Archivo: crypto.py
+# Ruta: redosint/crypto.py
 import hashlib
 import hmac
 import os

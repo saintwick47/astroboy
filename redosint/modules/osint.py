@@ -1,3 +1,5 @@
+# Archivo: osint.py
+# Ruta: redosint/modules/osint.py
 import ipaddress
 import json
 import logging

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Archivo: run_all.sh
+# Ruta: scripts/run_all.sh
 # Pipeline completo: monitor -> sniff pasivo -> recover OSINT -> informe.
 set -euo pipefail
 

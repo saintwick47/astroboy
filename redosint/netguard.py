@@ -1,3 +1,5 @@
+# Archivo: netguard.py
+# Ruta: redosint/netguard.py
 """Puerta unica de emision y sesion GHOST.
 
 Ningun modulo emite con send/sendp directo: todo pasa por netguard.tx().

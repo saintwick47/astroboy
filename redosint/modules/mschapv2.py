@@ -1,3 +1,5 @@
+# Archivo: mschapv2.py
+# Ruta: redosint/modules/mschapv2.py
 """Parser pasivo de EAP-MSCHAPv2 (type 26) -> hashcat 5500."""
 
 import hashlib
@@ -52,21 +54,25 @@ def _line(username, response, challenge):
     return f"{username}::::{response.hex()}:{challenge.hex()}"
 
 
-def _store(c, cfg, bssid, sta, username, challenge, response, stats):
+def _store(c, cfg, bssid, sta, username, challenge, response, stats,
+           pcap_file=None, frame_no=None):
     now = ts()
     line = _line(username, response, challenge)
     c.execute("""
         INSERT INTO wifi_cred(kind,bssid,sta,username,challenge,response,line,
-                              hashcat_mode,run_id,hits,first_ts,last_ts)
-        VALUES('mschap',?,?,?,?,?,?,5500,?,1,?,?)
+                              hashcat_mode,run_id,hits,first_ts,last_ts,
+                              pcap_file,frame_no)
+        VALUES('mschap',?,?,?,?,?,?,5500,?,1,?,?,?,?)
         ON CONFLICT(bssid,sta,username) WHERE kind='mschap' DO UPDATE SET
             hits=wifi_cred.hits+1,
             last_ts=excluded.last_ts,
             challenge=excluded.challenge,
             response=excluded.response,
-            line=excluded.line
+            line=excluded.line,
+            pcap_file=COALESCE(wifi_cred.pcap_file, excluded.pcap_file),
+            frame_no=COALESCE(wifi_cred.frame_no, excluded.frame_no)
     """, (bssid, sta, username, challenge.hex(), response.hex(), line,
-          getattr(cfg, "run_id", None), now, now))
+          getattr(cfg, "run_id", None), now, now, pcap_file, frame_no))
     stats["mschap"] += 1
     stats["line_ok"] += 1
 
@@ -82,7 +88,10 @@ def _commit(c, state, force=False):
         state["last_commit"] = now
 
 
-def handle(c, pkt, cfg, state, stats=None):
+def handle(c, pkt, cfg, state, stats=None, sink=None):
+    pcap_file = frame_no = None
+    if sink is not None:
+        pcap_file, frame_no = sink.write(pkt)
     stats = stats if stats is not None else reset_stats()
     d = pkt.getlayer(Dot11)
     eap = pkt.getlayer(EAP)
@@ -153,20 +162,21 @@ def handle(c, pkt, cfg, state, stats=None):
             stats["sin_challenge"] += 1
             return
         challenge = _mschap_challenge(peer, challenge_state["auth"], username)
-        _store(c, cfg, bssid, sta, username, challenge, response, stats)
+        _store(c, cfg, bssid, sta, username, challenge, response, stats,
+               pcap_file, frame_no)
         _commit(c, state)
         return
 
 
 
-def start(cfg, stop):
+def start(cfg, stop, sink=None):
     c = db.conn(cfg.db, "mschap")
     state = {"challenges": {}, "identity": {},
              "pending": 0, "last_commit": time.monotonic()}
     stats = reset_stats()
     def _prn(pkt):
         try:
-            handle(c, pkt, cfg, state, stats)
+            handle(c, pkt, cfg, state, stats, sink)
         except Exception:
             stats["error"] += 1
             log.exception("error procesando frame MSCHAPv2")

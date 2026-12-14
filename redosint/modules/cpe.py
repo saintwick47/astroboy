@@ -1,3 +1,5 @@
+# Archivo: cpe.py
+# Ruta: redosint/modules/cpe.py
 """Auditoria activa de CPE/modem: huella y credenciales por defecto.
 
 Emite GET/POST contra el panel del equipo. NO es GHOST.

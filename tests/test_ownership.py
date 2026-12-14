@@ -1,3 +1,5 @@
+# Archivo: test_ownership.py
+# Ruta: tests/test_ownership.py
 import os
 import tempfile
 import unittest

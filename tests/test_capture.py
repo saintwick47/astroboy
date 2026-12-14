@@ -1,3 +1,5 @@
+# Archivo: test_capture.py
+# Ruta: tests/test_capture.py
 import contextlib
 import io
 import os
@@ -75,6 +77,12 @@ class TestSink(unittest.TestCase):
         vistos = [c.args[0] for c in give.call_args_list]
         self.assertIn(path, vistos)
         self.assertIn(self.tmp.name, vistos)
+
+    def test_tag_separa_archivos_por_modulo(self):
+        sink = capture.Sink(7, "enp6s0", root=self.tmp.name, tag="wifi")
+        self.addCleanup(sink.close)
+        path, _ = sink.write(frames(1)[0])
+        self.assertIn("-wifi-", os.path.basename(path))
 
     def test_nombre_sanea_la_interfaz(self):
         sink = capture.Sink(1, "wl/an 0", root=self.tmp.name)

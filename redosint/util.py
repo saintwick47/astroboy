@@ -1,3 +1,5 @@
+# Archivo: util.py
+# Ruta: redosint/util.py
 import ipaddress
 import json
 import math
