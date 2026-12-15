@@ -25,6 +25,7 @@ Abre la ventana y desde ahí elegís qué hacer. No hace falta recordar subcoman
 | `sniff-lan`  | mDNS/LLMNR/NBNS/DHCP/SSDP/ARP/CDP: inventario de hosts sin escanear. |
 | `sweep`      | Barrido pasivo con auto (wire/air/both), 15 min por defecto: nodos rankeados y candidatos. |
 | `replay`     | Relee un pcap por los parsers EAPOL/MSCHAPv2; opcional `--ssid` para sembrar el BSSID. |
+| `evidence`   | Abre un frame de evidencia en Wireshark (`--creds/--wifi/--host`) o lo imprime con `--print` usando tshark. |
 | `creds`      | Credenciales en claro de protocolos legados + NTLMSSP (Type 2/3). Deduplica por identidad. |
 | `poison`     | (activo, opt-in) LLMNR/NBNS para forzar NetNTLMv2. Solo con `--profile shadow` u `operator`. |
 | `sector`     | ASN → prefijos → dominios → certificados → emails, filtrado por radio. |
@@ -58,7 +59,7 @@ No usa `sudo`; los binarios del sistema se instalan aparte (el script imprime el
 La ventana tiene un solo botón **Barrido**, con vantage `auto`: elige LAN si no
 hay monitor y WiFi si hay radio. La ventana permite elegir perfil, vantage, interfaz, monitor, DB, canales y
 ejecutar init, estado, monitor, selftest, barrido, sniff-*, poison, sector,
-recover, replay, export, crack, barrido LAN e informe. Las acciones que necesitan root usan
+recover, replay, evidence, export, crack, hosts, creds-list e informe. Las acciones que necesitan root usan
 `pkexec` (GUI) o `sudo` (menú).
 
 ## Uso por CLI (opcional)
@@ -97,6 +98,11 @@ recover, replay, export, crack, barrido LAN e informe. Las acciones que necesita
     # corpus offline
     python -m redosint replay --pcap /tmp/lab.pcap --ssid LabNet --db /tmp/lab.db
 
+    # abrir la evidencia de un nodo/credencial (Wireshark o tshark)
+    python -m redosint evidence --host 192.168.101.1 --print
+    python -m redosint evidence --creds 1
+    python -m redosint evidence --wifi 2 --print
+
     # material WPA (PMKID/EAPOL/MSCHAP) a hashcat
     python -m redosint export --run 1
     python -m redosint crack  --run 1
@@ -116,18 +122,21 @@ recover, replay, export, crack, barrido LAN e informe. Las acciones que necesita
   mylnikov); el DNS se mantiene. En `sector`, el ASN sale solo de Team Cymru y no hay
   geolocalización de BSSID; en `recover`, los ítems se marcan `skip` sin reintentar.
 - `--paranoid`: alias deprecado de `--no-local-tx --no-third-party`.
-- `poison` es el único módulo que emite paquetes. `sniff-all` sin `--no-local-tx` lo
-  incluye y lo avisa en pantalla.
+- `--no-pcap`: desactiva la escritura de evidencia pcap. Por defecto cada sniffer
+  escribe su propio archivo con tag (`...-wifi-...pcap`, `...-eapol-...pcap`, etc.).
+- `--pcap-max-mb` y `--pcap-rotate-seconds`: rotación por tamaño y tiempo.
+- `poison` emite paquetes; `cpe` emite HTTP. Ambos se rechazan en GHOST y se
+  habilitan solo con `shadow`/`operator`; `sniff-all` avisa si incluye poison.
 
 ## Perfiles
 
-GHOST es el perfil por defecto: **cero emisión**. Ningún módulo puede emitir sin
-pasar por `netguard.tx()`.
+GHOST es el perfil por defecto: **cero emisión**. Los módulos de paquetes emiten
+solo por `netguard.tx()`; `cpe` usa HTTP y se bloquea por perfil y alcance local.
 
 | Perfil | TX | Uso |
 |---|---|---|
-| `ghost` (default) | No | Captura pasiva; poison ni se inicia |
-| `shadow` | Sí | Poison LLMNR/NBNS con `--profile shadow` |
+| `ghost` (default) | No | Captura pasiva; poison y cpe se rechazan |
+| `shadow` | Sí | Poison LLMNR/NBNS y cpe con `--profile shadow` |
 | `operator` | Sí | Reservado para gemelo/deauth (Fase 6) |
 
 `--vantage-type air` usa monitor mode; `--vantage-type wire` asume espejo/SPAN o hub,
@@ -153,7 +162,7 @@ puede garantizar cero emisión, la corrida se reporta como `ghost-degraded`.
 |---|---|
 | `hits` | Cantidad de veces vista |
 | `first_ts` / `last_ts` | Primera y última ocurrencia |
-| `pcap_file` / `frame_no` | Evidencia de la **primera** ocurrencia (reservadas) |
+| `pcap_file` / `frame_no` | Evidencia de la **primera** ocurrencia |
 | `key_id` | Clave con la que se calculó la huella (detecta rotaciones) |
 | `nt_user` / `nt_domain` | Identidad NTLM (cifrada) |
 | `challenge` / `nt_response` | Challenge del Type 2 y respuesta del Type 3 |
@@ -165,8 +174,14 @@ es crackeable); `pcap_file`/`frame_no` son **first-wins**. Si la DB se abre con 
 clave, las filas no se pueden descifrar y quedan con `fp = NULL` (no se fusionan).
 
 `probes` usa `UNIQUE(mac, ssid)` con `hits`, `first_ts` y `last_ts`.
-`bssid` y `eap` también tienen `pcap_file`/`frame_no` reservadas.
+`bssid`, `eap` y `wifi_cred` también guardan `pcap_file`/`frame_no` para abrir la
+evidencia con `redosint evidence`.
 El rollup conserva la procedencia: no borra de dónde salió el dato.
+
+## CI
+
+GitHub Actions ejecuta `python -m unittest discover -s tests` en cada push y pull
+request (`.github/workflows/ci.yml`).
 
 ## Publicar una copia limpia
 
