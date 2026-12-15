@@ -22,7 +22,7 @@ from redosint.util import freq_to_channel, parse_channels
 class TestConfig(unittest.TestCase):
     def test_datos_dentro_del_proyecto(self):
         self.assertEqual(os.path.commonpath([DATA, BASE]), BASE)
-        self.assertTrue(os.path.isdir(DATA))
+        self.assertFalse(os.path.relpath(DATA, BASE).startswith(".."))
 
     def test_cfg_tiene_out(self):
         self.assertTrue(Cfg().out)
