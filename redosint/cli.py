@@ -71,6 +71,15 @@ def build_parser():
                    help="imprime el frame con tshark en vez de abrir la ventana")
     s.add_argument("--db")
 
+    s = sub.add_parser("db-vacuum", help="compacta la base y verifica integridad")
+    s.add_argument("--db")
+
+    s = sub.add_parser("export-evidence",
+                       help="empaqueta en ZIP los pcaps de una corrida")
+    s.add_argument("--db")
+    s.add_argument("--run", type=int, default=0)
+    s.add_argument("--out", default=None)
+
     s = sub.add_parser("sector")
     s.add_argument("--name", required=True)
     s.add_argument("--domain")
@@ -97,6 +106,8 @@ def build_parser():
     s.add_argument("--db")
     s.add_argument("--out", default=None)
     s.add_argument("--show-secrets", action="store_true")
+    s.add_argument("--sign", action="store_true",
+                   help="genera manifest.sha256 de los archivos del informe")
 
     s = sub.add_parser("hosts", help="lista los nodos ya recolectados")
     s.add_argument("--db")
@@ -108,6 +119,7 @@ def build_parser():
     s.add_argument("--db")
     s.add_argument("--host")
     s.add_argument("--show-secrets", action="store_true")
+    s.add_argument("--json", action="store_true")
 
     s = sub.add_parser("cpe", help="audita el panel del modem (activo, emite)")
     s.add_argument("--db")
@@ -442,13 +454,19 @@ def _main(argv=None):
         return evidence.run(cfg, creds_id=a.creds, wifi_id=a.wifi,
                             host=a.host, show=a.show)
 
+    if a.cmd == "db-vacuum":
+        result = db.vacuum(cfg.db)
+        print(f"[db] integrity: {result}")
+        return 0 if result == "ok" else 1
+
     if a.cmd == "hosts":
         from . import sweep
         return sweep.hosts_view(cfg, roles=a.role, as_json=a.json)
 
     if a.cmd == "creds-list":
         from . import sweep
-        return sweep.creds_view(cfg, show_secrets=a.show_secrets, host=a.host)
+        return sweep.creds_view(cfg, show_secrets=a.show_secrets, host=a.host,
+                                as_json=a.json)
 
     if a.cmd == "cpe":
         from .modules import cpe
@@ -457,6 +475,13 @@ def _main(argv=None):
     if a.cmd == "replay":
         from . import replay
         return replay.run(cfg, a.pcap, a.ssid)
+
+    if a.cmd == "export-evidence":
+        from . import evidence_export
+        path = evidence_export.export(cfg, run_id=a.run or None,
+                                      out_dir=a.out or cfg.out)
+        print(f"[evidence-export] {path}")
+        return 0
 
     if a.cmd == "export":
         from .modules import hashcat_export
@@ -509,7 +534,7 @@ def _main(argv=None):
 
     if a.cmd == "report":
         from .modules import report
-        report.run(cfg, show_secrets=a.show_secrets)
+        report.run(cfg, show_secrets=a.show_secrets, sign=a.sign)
         return
 
     cfg.channels = parse_channels(a.channels)

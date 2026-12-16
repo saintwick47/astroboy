@@ -1,12 +1,14 @@
 # Archivo: report.py
 # Ruta: redosint/modules/report.py
 import csv
+import hashlib
 import html
 import json
 import os
 import stat
+from datetime import datetime, timezone
 
-from .. import crypto, db, ownership
+from .. import __version__, crypto, db, ownership
 
 CSS = """body{font:14px system-ui;background:#0e1116;color:#d7dde5;margin:0;padding:32px}
 h1,h2{color:#8ad6ff}table{width:100%;border-collapse:collapse;margin:12px 0 28px}
@@ -50,8 +52,54 @@ def _creds_view(rows, show_secrets):
                     "nt_response": ntr, "challenge": r["challenge"],
                     "hits": r["hits"], "confidence": r["confidence"],
                     "first_ts": r["first_ts"], "last_ts": r["last_ts"],
-                    "pcap_file": r["pcap_file"], "frame_no": r["frame_no"]})
+                    "pcap_file": r["pcap_file"], "frame_no": r["frame_no"],
+                    "evidence": (f"redosint evidence --creds {r['id']}"
+                                 if r["pcap_file"] and r["frame_no"] else "")})
     return out
+
+
+def _hosts_view(rows):
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["evidence"] = (f"redosint evidence --host {d['ip']}"
+                         if d.get("pcap_file") and d.get("frame_no") else "")
+        out.append(d)
+    return out
+
+
+def _wifi_view(rows):
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["evidence"] = (f"redosint evidence --wifi {d['id']}"
+                         if d.get("pcap_file") and d.get("frame_no") else "")
+        out.append(d)
+    return out
+
+
+def sign_report(out_dir):
+    """Genera manifest.sha256 con el SHA256 de los archivos del informe."""
+    manifest = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "tool": "redosint",
+        "version": __version__,
+        "files": {},
+    }
+    for name in ("informe.html", "informe.json", "creds.csv"):
+        path = os.path.join(out_dir, name)
+        if not os.path.isfile(path):
+            continue
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+        manifest["files"][name] = h.hexdigest()
+    path = os.path.join(out_dir, "manifest.sha256")
+    with open(path, "w") as fh:
+        json.dump(manifest, fh, indent=2)
+    _private(path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+    return path
 
 
 def _assets(hosts, creds):
@@ -72,13 +120,15 @@ def _assets(hosts, creds):
     return rows
 
 
-def run(cfg, show_secrets=False):
+def run(cfg, show_secrets=False, sign=False):
     c = db.conn(cfg.db)
     os.makedirs(cfg.out, exist_ok=True)
     _private(cfg.out, stat.S_IRWXU)
 
     rows = {t: c.execute(f"SELECT * FROM {t}").fetchall() for t in TABLES}
     creds_view = _creds_view(rows["creds"], show_secrets)
+    hosts_view = _hosts_view(rows["hosts"])
+    wifi_view = _wifi_view(rows["wifi_cred"])
     assets = _assets(rows["hosts"], creds_view)
 
     def tbl(name, data, cols, cls=None, role_col=None):
@@ -112,12 +162,14 @@ def run(cfg, show_secrets=False):
                     cls={"severity"}))
     body.append(tbl("Credenciales", creds_view,
                     ["id", "proto", "host", "username", "password", "hash_type",
-                     "nt_user", "nt_domain", "hits", "confidence", "last_ts"]))
-    body.append(tbl("Material WPA", rows["wifi_cred"],
-                    ["kind", "bssid", "sta", "username", "hashcat_mode", "hits", "last_ts"]))
-    body.append(tbl("Hosts", rows["hosts"],
+                     "nt_user", "nt_domain", "hits", "confidence", "last_ts",
+                     "evidence"]))
+    body.append(tbl("Material WPA", wifi_view,
+                    ["kind", "bssid", "sta", "username", "hashcat_mode", "hits",
+                     "last_ts", "evidence"]))
+    body.append(tbl("Hosts", hosts_view,
                     ["ip", "role", "mac", "hostname", "model", "vendor",
-                     "http_title", "last_seen"], role_col="role"))
+                     "http_title", "last_seen", "evidence"], role_col="role"))
     body.append(tbl("Servicios", rows["services"],
                     ["ip", "port", "proto", "banner", "first_seen"]))
     body.append(tbl("Identidades EAP", rows["eap"], ["identity", "mac", "ts"]))
@@ -139,6 +191,8 @@ def run(cfg, show_secrets=False):
 
     data = {k: [dict(r) for r in v] for k, v in rows.items()}
     data["creds"] = creds_view
+    data["hosts"] = hosts_view
+    data["wifi_cred"] = wifi_view
     data["equipos_de_borde"] = assets
     p_json = os.path.join(cfg.out, "informe.json")
     with open(p_json, "w") as f:
@@ -148,12 +202,17 @@ def run(cfg, show_secrets=False):
     p_csv = os.path.join(cfg.out, "creds.csv")
     with open(p_csv, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["id", "proto", "host", "user", "pass", "hash_type", "hits", "conf", "last_ts"])
+        w.writerow(["id", "proto", "host", "user", "pass", "hash_type", "hits",
+                    "conf", "last_ts", "evidence"])
         for r in creds_view:
             w.writerow([r["id"], r["proto"], r["host"], r["username"], r["password"],
-                        r["hash_type"], r["hits"], r["confidence"], r["last_ts"]])
+                        r["hash_type"], r["hits"], r["confidence"], r["last_ts"],
+                        r["evidence"]])
     _private(p_csv, out_mode)
 
+    if sign:
+        p_manifest = sign_report(cfg.out)
+        print(f"[report] {p_manifest}")
     ownership.give_back_tree(cfg.out)
     ownership.give_back_db(cfg.db)
     db.close(cfg.db)

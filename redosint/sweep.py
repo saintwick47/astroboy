@@ -362,13 +362,14 @@ def hosts_view(cfg, roles=(), as_json=False):
     return 0
 
 
-def creds_view(cfg, show_secrets=False, host=None):
+def creds_view(cfg, show_secrets=False, host=None, as_json=False):
     """Vista de credenciales capturadas."""
     from . import crypto
 
     c = db.conn(cfg.db)
     sql = """SELECT c.id, c.proto, c.host, c.username, c.password, c.hash_type,
-                    c.hashval, c.confidence, c.hits, c.last_ts
+                    c.hashval, c.confidence, c.hits, c.last_ts, c.pcap_file,
+                    c.frame_no
              FROM creds c"""
     args = ()
     if host:
@@ -376,6 +377,28 @@ def creds_view(cfg, show_secrets=False, host=None):
         args = (host,)
     sql += " ORDER BY c.host, c.proto, c.id"
     rows = c.execute(sql, args).fetchall()
+    if as_json:
+        out = []
+        for r in rows:
+            if r["hash_type"]:
+                secret = crypto.dec_or_none(r["hashval"]) or r["hashval"] or ""
+            else:
+                raw = crypto.dec(r["password"])
+                secret = raw if show_secrets else ("******" if raw else "")
+            user = crypto.dec(r["username"]) or ""
+            item = {
+                "id": r["id"], "proto": r["proto"], "host": r["host"],
+                "username": user, "secret": secret,
+                "hash_type": r["hash_type"], "confidence": r["confidence"],
+                "hits": r["hits"], "last_ts": r["last_ts"],
+                "pcap_file": r["pcap_file"], "frame_no": r["frame_no"],
+            }
+            if r["pcap_file"] and r["frame_no"]:
+                item["evidence"] = f"redosint evidence --creds {r['id']}"
+            out.append(item)
+        print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
+        db.close(cfg.db)
+        return 0
     if not rows:
         print("[creds] sin credenciales en la base")
         db.close(cfg.db)
@@ -394,6 +417,6 @@ def creds_view(cfg, show_secrets=False, host=None):
         print(f"{r['id']:>4} {r['proto']:10} {r['host'][:17]:17} {user[:18]:18} "
               f"{secret[:22]:22} {r['hits']:>4}  {r['last_ts'] or ''}")
     if not show_secrets:
-        print("\n[creds] claves enmascaradas; usá --show-secrets")
+        print("\n[creds] claves enmascaradas; usa --show-secrets")
     db.close(cfg.db)
     return 0

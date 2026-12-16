@@ -399,6 +399,19 @@ def end_run(c, run_id):
     c.commit()
 
 
+def vacuum(path):
+    """Compacta la base y devuelve el resultado de PRAGMA integrity_check."""
+    c = conn(path)
+    try:
+        c.commit()
+        c.execute("VACUUM")
+        result = c.execute("PRAGMA integrity_check").fetchone()[0]
+        c.commit()
+        return result
+    finally:
+        close(path)
+
+
 def counts(c):
     out = {}
     for t in ("runs", "bssid", "clients", "probes", "hosts", "services",

@@ -26,6 +26,7 @@ Abre la ventana y desde ahí elegís qué hacer. No hace falta recordar subcoman
 | `sweep`      | Barrido pasivo con auto (wire/air/both), 15 min por defecto: nodos rankeados y candidatos. |
 | `replay`     | Relee un pcap por los parsers EAPOL/MSCHAPv2; opcional `--ssid` para sembrar el BSSID. |
 | `evidence`   | Abre un frame de evidencia en Wireshark (`--creds/--wifi/--host`) o lo imprime con `--print` usando tshark. |
+| `export-evidence` | Empaqueta los pcaps de una corrida en ZIP con `manifest.json` y SHA256. |
 | `creds`      | Credenciales en claro de protocolos legados + NTLMSSP (Type 2/3). Deduplica por identidad. |
 | `poison`     | (activo, opt-in) LLMNR/NBNS para forzar NetNTLMv2. Solo con `--profile shadow` u `operator`. |
 | `sector`     | ASN → prefijos → dominios → certificados → emails, filtrado por radio. |
@@ -102,6 +103,18 @@ recover, replay, evidence, export, crack, hosts, creds-list e informe. Las accio
     python -m redosint evidence --host 192.168.101.1 --print
     python -m redosint evidence --creds 1
     python -m redosint evidence --wifi 2 --print
+
+    # credenciales en JSON (secretos enmascarados sin --show-secrets)
+    python -m redosint creds-list --json
+
+    # empaquetar pcaps de una corrida con manifiesto SHA256
+    python -m redosint export-evidence --run 1 --out informes
+
+    # informe con manifiesto de integridad sha256
+    python -m redosint report --sign
+
+    # compactar y verificar la DB
+    python -m redosint db-vacuum
 
     # material WPA (PMKID/EAPOL/MSCHAP) a hashcat
     python -m redosint export --run 1
@@ -183,6 +196,20 @@ El rollup conserva la procedencia: no borra de dónde salió el dato.
 GitHub Actions ejecuta `python -m unittest discover -s tests` en cada push y pull
 request (`.github/workflows/ci.yml`).
 
+## Informe y evidencia
+
+- `report --sign` genera `manifest.sha256` con el SHA256 de `informe.html`,
+  `informe.json` y `creds.csv`. Es un manifiesto de integridad, no una firma
+  criptográfica ni no repudio legal.
+- El HTML/JSON incluye el comando `redosint evidence --creds|--host|--wifi ...`
+  cuando hay `pcap_file`/`frame_no`.
+- `creds-list --json` imprime una lista JSON; sin `--show-secrets` enmascara la
+  clave/hash.
+- `export-evidence --run N` arma un ZIP con los pcaps de la corrida (por prefijo
+  de nombre `00000N-`) y `manifest.json` con hashes; rechaza rutas fuera de
+  `data/pcap/`.
+- `db-vacuum` ejecuta `VACUUM` y `PRAGMA integrity_check`.
+
 ## Publicar una copia limpia
 
     ./scripts/publish.sh "mensaje del commit"
@@ -236,7 +263,7 @@ nueva, hacé backup del archivo.
 Cubren flags, migraciones (incluida la ventana de crash y concurrencia), dedupe,
 cifrado, NTLM Type 2/3, muestreo de prefijos, reporte, EAP, canal/frecuencia,
 probe response, mDNS/ARP, perfiles GHOST/SHADOW y construcción de paquetes
-LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 168 tests.
+LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 173 tests.
 
 ## OPSEC
 
