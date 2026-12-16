@@ -210,6 +210,32 @@ request (`.github/workflows/ci.yml`).
   `data/pcap/`.
 - `db-vacuum` ejecuta `VACUUM` y `PRAGMA integrity_check`.
 
+## Auditoría forense: flujo completo
+
+1. Capturá con evidencia pcap habilitada (por defecto). Cada sniffer escribe su
+   archivo con `run_id`, secuencia, tag e interfaz, y las filas guardan
+   `pcap_file`/`frame_no` (first-wins).
+2. Generá el informe con manifiesto de integridad:
+
+       python -m redosint report --sign --out informes
+
+   Salen `informe.html`, `informe.json`, `creds.csv` y `manifest.sha256`.
+3. Empaquetá los pcaps de esa corrida:
+
+       python -m redosint export-evidence --run 1 --out informes
+
+   Sale `evidence-run1.zip` con los pcaps y `manifest.json` (SHA256 por archivo).
+   El filtro de corrida usa el prefijo `00000N-` del nombre del pcap porque
+   `hosts`/`creds`/`bssid` no tienen columna `run_id`.
+4. Abrí un frame concreto desde el comando que muestra el HTML/JSON:
+
+       python -m redosint evidence --creds 1 --print
+       python -m redosint evidence --host 192.168.101.1
+
+El ZIP y `manifest.sha256` permiten verificar integridad; **no son una firma
+criptográfica ni prueban no repudio legal**. Para eso hace falta firmar con una
+clave privada externa.
+
 ## Publicar una copia limpia
 
     ./scripts/publish.sh "mensaje del commit"
@@ -263,7 +289,7 @@ nueva, hacé backup del archivo.
 Cubren flags, migraciones (incluida la ventana de crash y concurrencia), dedupe,
 cifrado, NTLM Type 2/3, muestreo de prefijos, reporte, EAP, canal/frecuencia,
 probe response, mDNS/ARP, perfiles GHOST/SHADOW y construcción de paquetes
-LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 173 tests.
+LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 174 tests.
 
 ## OPSEC
 
