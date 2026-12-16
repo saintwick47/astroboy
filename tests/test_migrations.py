@@ -33,6 +33,8 @@ class TestMigrations(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         p = os.path.join(tmp, "m.db")
         self.addCleanup(db.close, p)
+        self.addCleanup(crypto.set_db, None)
+        crypto.set_db(p)
         return p
 
     def test_base_nueva(self):

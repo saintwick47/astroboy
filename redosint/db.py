@@ -7,7 +7,7 @@ import stat
 import threading
 from datetime import datetime
 
-from . import ownership
+from . import crypto, ownership
 from .util import harden_dir
 
 _local = threading.local()
@@ -302,6 +302,7 @@ def conn(path, tag=None):
     if cache is None:
         cache = _local.conns = {}
     db_path = os.path.abspath(path)
+    crypto.set_db(db_path)
     key = db_path + (f"|{tag}" if tag else "")
     c = cache.get(key)
     if c is None:

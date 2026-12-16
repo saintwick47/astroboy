@@ -90,9 +90,11 @@ class App:
         self.wordlist = tk.StringVar()
         self.pcap = tk.StringVar()
         self.ssid = tk.StringVar()
+        self.passphrase = tk.StringVar()
         self.evidence_kind = tk.StringVar(value="creds")
         self.evidence_id = tk.StringVar(value="1")
         self.preview = tk.StringVar(value="")
+        self.sign = tk.BooleanVar(value=False)
 
         cfg = ttk.LabelFrame(self.root, text="Configuración")
         cfg.grid(row=0, column=0, sticky="we", padx=10, pady=(10, 4))
@@ -196,6 +198,9 @@ class App:
             ("export", "Exportar hashcat", False),
             ("crack", "Crackear hashcat", False),
             ("report", "Informe", False),
+            ("export-evidence", "Exportar evidencia", False),
+            ("db-vacuum", "Vaciar DB", False),
+            ("db-passwd", "Passphrase", False),
         ]
         for idx, (action, label, root_only) in enumerate(items):
             btn = ttk.Button(acts, text=label,
@@ -237,6 +242,12 @@ class App:
         ttk.Checkbutton(filt, text="Mostrar secretos",
                         variable=self.show_secrets).grid(
                             row=5, column=2, columnspan=2, sticky="w", padx=6, pady=3)
+        ttk.Label(filt, text="Passphrase").grid(row=6, column=0, sticky="w", padx=6, pady=3)
+        ttk.Entry(filt, textvariable=self.passphrase, show="*").grid(
+            row=6, column=1, sticky="we", padx=6, pady=3)
+        ttk.Checkbutton(filt, text="Firmar informe (SHA256)",
+                        variable=self.sign).grid(
+                            row=6, column=2, columnspan=2, sticky="w", padx=6, pady=3)
 
         self.nb = ttk.Notebook(self.root)
         self.nb.grid(row=3, column=0, sticky="nsew", padx=10, pady=4)
@@ -373,8 +384,10 @@ class App:
             potfile=self.potfile.get().strip(),
             wordlist=self.wordlist.get().strip(),
             pcap=self.pcap.get().strip(), ssid=self.ssid.get().strip(),
+            passphrase=self.passphrase.get(),
             evidence_kind=self.evidence_kind.get(),
-            evidence_id=self.evidence_id.get().strip())
+            evidence_id=self.evidence_id.get().strip(),
+            sign=bool(self.sign.get()))
 
     # ---------------------------------------------------------------- permisos
     def check_ownership(self):
@@ -404,15 +417,26 @@ class App:
         log.info("acción=%s cmd=%s", action, " ".join(cmd))
         self._append("$ " + " ".join(cmd))
         self._set_running(True)
+        kwargs = {}
+        if action == "db-passwd":
+            kwargs["stdin"] = subprocess.DEVNULL
+        elif self.passphrase.get():
+            kwargs["stdin"] = subprocess.PIPE
         try:
             self.proc = subprocess.Popen(
                 cmd, cwd=BASE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, bufsize=1)
+                text=True, bufsize=1, **kwargs)
         except OSError as exc:
             log.exception("no se pudo lanzar %s", action)
             self._append(f"[error] {exc}")
             self._set_running(False)
             return False
+        if self.proc.stdin is not None:
+            try:
+                self.proc.stdin.write(self.passphrase.get() + "\n")
+                self.proc.stdin.close()
+            except (OSError, ValueError):
+                pass
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
         return True

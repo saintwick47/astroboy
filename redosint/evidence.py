@@ -2,12 +2,15 @@
 # Ruta: redosint/evidence.py
 """Abre un frame de evidencia en Wireshark, o lo imprime con tshark."""
 
+import logging
 import os
 import shutil
 import subprocess
 
 from . import db
 from .config import DATA
+
+log = logging.getLogger("redosint.evidence")
 
 PCAP_ROOT = os.path.join(DATA, "pcap")
 
@@ -46,29 +49,34 @@ def _lookup(cfg, kind, ident):
     return row["pcap_file"], row["frame_no"]
 
 
-def _resolve(cfg, kind, ident, root):
+def _resolve(cfg, kind, ident, root, strict_root=False):
     path, frame = _lookup(cfg, kind, ident)
     if not path:
         raise SystemExit(f"[error] {kind} {ident} no tiene pcap asociado "
                          f"(¿corriste con --no-pcap o la fila es previa a Fase 2?)")
     if not frame or int(frame) < 1:
         raise SystemExit(f"[error] {kind} {ident} no tiene frame_no válido")
-    if not _inside(path, root):
-        raise SystemExit(f"[error] {path} quedó fuera de {root}")
     if not os.path.exists(path):
         raise SystemExit(f"[error] falta el archivo {path}")
+    if not _inside(path, root):
+        # replay apunta al pcap original, que puede estar fuera de data/pcap.
+        msg = f"{path} está fuera de {root}"
+        if strict_root:
+            raise SystemExit(f"[error] {msg}")
+        log.warning(msg)
+        print(f"[evidence] aviso: {msg}")
     return os.path.realpath(path), int(frame)
 
 
 def run(cfg, creds_id=None, wifi_id=None, host=None, show=False,
-        root=PCAP_ROOT, tool=None):
+        root=PCAP_ROOT, tool=None, strict_root=False):
     """Abre el frame. show=True usa tshark -V en vez de la GUI."""
     pedidos = [(k, v) for k, v in (("creds", creds_id), ("wifi", wifi_id),
                                    ("host", host)) if v is not None]
     if len(pedidos) != 1:
         raise SystemExit("[error] indicá --creds <id>, --wifi <id> o --host <ip>")
     kind, ident = pedidos[0]
-    path, frame = _resolve(cfg, kind, ident, root)
+    path, frame = _resolve(cfg, kind, ident, root, strict_root)
 
     if show:
         binary = tool or shutil.which("tshark")

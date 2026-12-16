@@ -2,6 +2,7 @@
 # Ruta: redosint/cli.py
 import argparse
 import contextlib
+import getpass
 import logging
 import json
 import os
@@ -9,11 +10,10 @@ import signal
 import sys
 import time
 
-from . import capture, crypto, db
+from . import __version__, capture, crypto, db
 from .config import Cfg
 from .util import iface_exists, monitor_add, monitor_up, parse_channels
 
-__version__ = "1.1.0"
 log = logging.getLogger("redosint.cli")
 
 VIRTUAL_PREFIXES = ("docker", "veth", "br-", "virbr", "tun", "tap", "wg")
@@ -31,10 +31,18 @@ def _pcap_args(s):
 def build_parser():
     p = argparse.ArgumentParser(prog="redosint", description="Auditoria pasiva + OSINT de sector")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    p.add_argument("--passphrase-fd", type=int, default=None, metavar="N",
+                   help="lee la passphrase de la clave desde el descriptor N")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("init", help="crea la base y la clave")
     s.add_argument("--db")
+
+    s = sub.add_parser("db-passwd", help="protege la clave con passphrase (o la quita)")
+    s.add_argument("--db")
+    s.add_argument("--clear", action="store_true",
+                   help="vuelve a la clave sin passphrase (v1)")
+
     sub.add_parser("gui", help="interfaz de ventana (Tkinter)")
     sub.add_parser("menu", help="menu de texto interactivo")
 
@@ -69,6 +77,8 @@ def build_parser():
     g.add_argument("--host", help="IP de la tabla hosts")
     s.add_argument("--print", dest="show", action="store_true",
                    help="imprime el frame con tshark en vez de abrir la ventana")
+    s.add_argument("--strict-root", action="store_true",
+                   help="falla si hay pcap fuera de data/pcap (default: avisa o incluye)")
     s.add_argument("--db")
 
     s = sub.add_parser("db-vacuum", help="compacta la base y verifica integridad")
@@ -79,6 +89,8 @@ def build_parser():
     s.add_argument("--db")
     s.add_argument("--run", type=int, default=0)
     s.add_argument("--out", default=None)
+    s.add_argument("--strict-root", action="store_true",
+                   help="falla si hay pcap fuera de data/pcap (default: avisa o incluye)")
 
     s = sub.add_parser("sector")
     s.add_argument("--name", required=True)
@@ -383,6 +395,47 @@ def _interactive():
     return 1
 
 
+def _extraer_passphrase_fd(argv):
+    """Saca --passphrase-fd de cualquier posicion; devuelve (argv, fd)."""
+    out = []
+    fd = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--passphrase-fd" and i + 1 < len(argv):
+            try:
+                fd = int(argv[i + 1])
+            except ValueError:
+                out.append(arg)
+                i += 1
+                continue
+            i += 2
+            continue
+        if arg.startswith("--passphrase-fd="):
+            try:
+                fd = int(arg.split("=", 1)[1])
+            except ValueError:
+                out.append(arg)
+                i += 1
+                continue
+            i += 1
+            continue
+        out.append(arg)
+        i += 1
+    return out, fd
+
+
+def _leer_passphrase(fd):
+    """Toma la passphrase del descriptor y la deja en el entorno del proceso."""
+    if fd is None:
+        return
+    try:
+        raw = os.read(fd, 4096).decode("utf-8", "replace")
+    except OSError as exc:
+        raise SystemExit(f"[error] no se pudo leer la passphrase del fd {fd}: {exc}")
+    os.environ[crypto.ENV] = raw.splitlines()[0] if raw else ""
+
+
 def _main(argv=None):
     log = logging.getLogger("redosint.cli")
     argv = sys.argv[1:] if argv is None else list(argv)
@@ -390,7 +443,9 @@ def _main(argv=None):
     if not argv:
         log.info("sin argumentos: interfaz interactiva")
         return _interactive()
+    argv, fd = _extraer_passphrase_fd(argv)
     a = build_parser().parse_args(argv)
+    _leer_passphrase(fd)
     log.info("comando=%s", a.cmd)
     log.debug("args=%s", vars(a))
 
@@ -407,12 +462,31 @@ def _main(argv=None):
               cfg.pcap)
 
     if a.cmd == "init":
+        crypto.set_db(cfg.db)
         crypto.init()
         c = db.conn(cfg.db)
         c.commit()
         db.close(cfg.db)
         print(f"[ok] base creada en {cfg.db}")
-        print(f"[ok] clave en {crypto.KEYFILE}")
+        print(f"[ok] clave en {crypto.keyfile()}")
+        return
+
+    if a.cmd == "db-passwd":
+        if not sys.stdin.isatty():
+            raise SystemExit("[error] db-passwd pide la passphrase nueva por "
+                             "terminal; corrélo desde una consola")
+        crypto.set_db(cfg.db)
+        if a.clear:
+            crypto.clear_passphrase()
+            print(f"[ok] {crypto.keyfile()} sin passphrase (v1)")
+            return
+        if crypto.has_passphrase():
+            crypto.init()
+        nueva = getpass.getpass("nueva passphrase: ")
+        if nueva != getpass.getpass("repeti la passphrase: "):
+            raise SystemExit("[error] no coinciden")
+        crypto.set_passphrase(nueva)
+        print(f"[ok] {crypto.keyfile()} protegida (v2); la base no se recifra")
         return
 
     if a.cmd == "monitor-up":
@@ -445,14 +519,15 @@ def _main(argv=None):
         for t, n in db.counts(c).items():
             print(f"{t:10} {n}")
         print(f"\ndb: {cfg.db}")
-        print(f"clave: {crypto.KEYFILE}"
+        print(f"clave: {crypto.keyfile()}"
               f"{'' if crypto.key_exists() else ' (se creara al primer uso)'}")
         return
 
     if a.cmd == "evidence":
         from . import evidence
         return evidence.run(cfg, creds_id=a.creds, wifi_id=a.wifi,
-                            host=a.host, show=a.show)
+                            host=a.host, show=a.show,
+                            strict_root=a.strict_root)
 
     if a.cmd == "db-vacuum":
         result = db.vacuum(cfg.db)
@@ -479,7 +554,8 @@ def _main(argv=None):
     if a.cmd == "export-evidence":
         from . import evidence_export
         path = evidence_export.export(cfg, run_id=a.run or None,
-                                      out_dir=a.out or cfg.out)
+                                      out_dir=a.out or cfg.out,
+                                      strict_root=a.strict_root)
         print(f"[evidence-export] {path}")
         return 0
 

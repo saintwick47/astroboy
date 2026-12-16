@@ -4,7 +4,7 @@
 
 import warnings
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 # scapy 2.8 convirtio los campos DNS a PacketListField y avisa en cada acceso.
 # El codigo ya los trata como lista; se silencia solo ese mensaje.

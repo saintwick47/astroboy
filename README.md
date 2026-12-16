@@ -34,6 +34,45 @@ Abre la ventana y desde ahí elegís qué hacer. No hace falta recordar subcoman
 | `cpe`        | (activo, opt-in) fingerprint y matriz de credenciales por defecto del panel del módem; solo LAN privada y perfiles shadow/operator. |
 | `report`     | HTML + JSON + CSV, con `hits` y marcas de tiempo. Secretos solo con `--show-secrets`. |
 
+## Clave y passphrase
+
+Desde 1.2.0 la clave de datos puede protegerse con una passphrase derivada por
+scrypt (`n=2**15, r=8, p=1`, 32 MiB, salt de 16 bytes). La clave de datos no
+cambia al migrar: el ciphertext existente, las huellas de dedupe y el `key_id`
+siguen valiendo y la base no se recifra.
+
+`key.bin` vive junto a la base que cifra (`--db`), no en `data/` fijo.
+
+| comando | efecto |
+|---|---|
+| `db-passwd` | protege la clave; pide la actual si ya hay una |
+| `db-passwd --clear` | vuelve al formato sin passphrase (v1) |
+| `--passphrase-fd 0` | toma la passphrase de stdin, antes o después del subcomando |
+
+La passphrase se busca en `--passphrase-fd`, después en `REDOSINT_PASSPHRASE` y
+por último en la terminal. Nunca se pregunta al crear una clave, solo al abrir
+una v2: sin fuente disponible, el comando corta con
+`[error] la clave esta protegida con passphrase`.
+
+Alcance: protege una copia robada de `data/` o un ZIP de evidencia. No protege
+contra root en la misma máquina, porque la captura ya corre como root y la clave
+está en memoria.
+
+## Evidencia
+
+`--no-pcap` apaga la escritura de pcap. `evidence --creds <id>`, `--wifi <id>` o
+`--host <ip>` abre el frame en Wireshark (`--print` usa tshark en consola) y avisa
+si el pcap quedó fuera de `data/pcap`; `--strict-root` convierte ese aviso en
+error. `export-evidence [--run N]` arma un ZIP con los pcap, `manifest.json` y
+SHA256 por archivo, y lista en `manifest['outside']` los que vienen de fuera de
+la raíz.
+
+`report --sign` escribe `manifest.sha256`: es un checksum de los archivos, no una
+firma criptográfica. Un `manifest.sha256` prueba integridad, no autoría.
+
+`creds-list --json` imprime JSON y enmascara la clave/hash sin
+`--show-secrets`; `db-vacuum` ejecuta `VACUUM` y `PRAGMA integrity_check`.
+
 ## Requisitos
 
 - Python 3.10+ (probado en 3.14.10)
@@ -196,20 +235,6 @@ El rollup conserva la procedencia: no borra de dónde salió el dato.
 GitHub Actions ejecuta `python -m unittest discover -s tests` en cada push y pull
 request (`.github/workflows/ci.yml`).
 
-## Informe y evidencia
-
-- `report --sign` genera `manifest.sha256` con el SHA256 de `informe.html`,
-  `informe.json` y `creds.csv`. Es un manifiesto de integridad, no una firma
-  criptográfica ni no repudio legal.
-- El HTML/JSON incluye el comando `redosint evidence --creds|--host|--wifi ...`
-  cuando hay `pcap_file`/`frame_no`.
-- `creds-list --json` imprime una lista JSON; sin `--show-secrets` enmascara la
-  clave/hash.
-- `export-evidence --run N` arma un ZIP con los pcaps de la corrida (por prefijo
-  de nombre `00000N-`) y `manifest.json` con hashes; rechaza rutas fuera de
-  `data/pcap/`.
-- `db-vacuum` ejecuta `VACUUM` y `PRAGMA integrity_check`.
-
 ## Auditoría forense: flujo completo
 
 1. Capturá con evidencia pcap habilitada (por defecto). Cada sniffer escribe su
@@ -289,7 +314,7 @@ nueva, hacé backup del archivo.
 Cubren flags, migraciones (incluida la ventana de crash y concurrencia), dedupe,
 cifrado, NTLM Type 2/3, muestreo de prefijos, reporte, EAP, canal/frecuencia,
 probe response, mDNS/ARP, perfiles GHOST/SHADOW y construcción de paquetes
-LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 174 tests.
+LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 210 tests.
 
 ## OPSEC
 

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "redosint"
-version = "1.1.0"
+version = "1.2.0"
 description = "Auditoria pasiva de redes + OSINT de sector para pentesting autorizado"
 readme = "README.md"
 requires-python = ">=3.10"

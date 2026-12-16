@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import zipfile
 
-from redosint import crypto, db, evidence_export, sweep
+from redosint import crypto, db, evidence, evidence_export, sweep
 from redosint.cli import build_parser
 from redosint.config import Cfg
 from redosint.modules import report
@@ -28,6 +28,12 @@ class TestForensics(unittest.TestCase):
 
     def _pcap(self, name, data=b"pcap"):
         path = os.path.join(self.root, name)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return path
+
+    def _afuera(self, name="corpus.pcap", data=b"externo"):
+        path = os.path.join(self.tmp.name, name)
         with open(path, "wb") as fh:
             fh.write(data)
         return path
@@ -88,12 +94,8 @@ class TestForensics(unittest.TestCase):
     def test_export_evidence_por_run(self):
         a = self._pcap("000001-0001-lan-enp6s0.pcap", b"one")
         b = self._pcap("000002-0001-lan-enp6s0.pcap", b"two")
-        outside = os.path.join(self.tmp.name, "000001-0001-outside.pcap")
-        with open(outside, "wb") as fh:
-            fh.write(b"bad")
         self.c.execute("INSERT INTO creds(proto,host,pcap_file,frame_no) VALUES('ftp','a',?,1)", (a,))
         self.c.execute("INSERT INTO hosts(ip,pcap_file,frame_no) VALUES('b',?,1)", (b,))
-        self.c.execute("INSERT INTO creds(proto,host,pcap_file,frame_no) VALUES('ftp','c',?,1)", (outside,))
         self.c.commit()
         out = evidence_export.export(self.cfg, run_id=1, out_dir=self.cfg.out, root=self.root)
         with zipfile.ZipFile(out) as zf:
@@ -103,7 +105,69 @@ class TestForensics(unittest.TestCase):
         self.assertNotIn("000002-0001-lan-enp6s0.pcap", names)
         self.assertEqual(manifest["files"][0]["sha256"],
                          hashlib.sha256(b"one").hexdigest())
-        self.assertEqual(len(manifest["rejected"]), 1)
+        self.assertEqual(manifest["outside"], [])
+
+    def test_export_evidence_incluye_el_corpus_de_replay(self):
+        """Un pcap de replay está fuera de data/pcap: se incluye, no se descarta."""
+        afuera = self._afuera("wpa-Induction.pcap", b"lab")
+        self.c.execute("INSERT INTO creds(proto,host,pcap_file,frame_no) VALUES('ftp','a',?,7)",
+                       (afuera,))
+        self.c.commit()
+        out = evidence_export.export(self.cfg, run_id=None, out_dir=self.cfg.out, root=self.root)
+        with zipfile.ZipFile(out) as zf:
+            manifest = json.loads(zf.read("manifest.json"))
+            names = zf.namelist()
+        self.assertIn("wpa-Induction.pcap", names)
+        self.assertEqual(manifest["outside"], ["wpa-Induction.pcap"])
+        self.assertEqual(manifest["files"][0]["source"], os.path.realpath(afuera))
+
+    def test_export_evidence_estricto(self):
+        afuera = self._afuera()
+        self.c.execute("INSERT INTO creds(proto,host,pcap_file,frame_no) VALUES('ftp','a',?,1)",
+                       (afuera,))
+        self.c.commit()
+        with self.assertRaises(SystemExit):
+            evidence_export.export(self.cfg, out_dir=self.cfg.out, root=self.root,
+                                   strict_root=True)
+
+    def test_export_evidence_no_pisa_homonimos(self):
+        uno = self._pcap("000001-0001-a.pcap", b"uno")
+        otro = os.path.join(self.tmp.name, "otro")
+        os.makedirs(otro)
+        dos = os.path.join(otro, "000001-0001-a.pcap")
+        with open(dos, "wb") as fh:
+            fh.write(b"dos")
+        self.c.execute("INSERT INTO creds(proto,host,pcap_file,frame_no) VALUES('ftp','a',?,1)", (uno,))
+        self.c.execute("INSERT INTO hosts(ip,pcap_file,frame_no) VALUES('b',?,1)", (dos,))
+        self.c.commit()
+        out = evidence_export.export(self.cfg, run_id=1, out_dir=self.cfg.out, root=self.root)
+        with zipfile.ZipFile(out) as zf:
+            names = [n for n in zf.namelist() if n.endswith(".pcap")]
+        self.assertEqual(len(names), 2)
+        self.assertEqual(len(set(names)), 2)
+
+    def test_evidence_avisa_fuera_de_raiz_y_abre(self):
+        from unittest import mock
+        afuera = self._afuera()
+        self.c.execute("INSERT INTO creds(proto,host,pcap_file,frame_no) VALUES('ftp','a',?,2)",
+                       (afuera,))
+        self.c.commit()
+        salida = io.StringIO()
+        with mock.patch("redosint.evidence.subprocess.Popen") as popen, \
+                contextlib.redirect_stdout(salida):
+            self.assertEqual(evidence.run(self.cfg, creds_id=1, root=self.root,
+                                          tool="/usr/bin/wireshark"), 0)
+        self.assertIn("fuera de", salida.getvalue())
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv[argv.index("-r") + 1], os.path.realpath(afuera))
+
+    def test_evidence_estricto_fuera_de_raiz(self):
+        afuera = self._afuera()
+        self.c.execute("INSERT INTO creds(proto,host,pcap_file,frame_no) VALUES('ftp','a',?,2)",
+                       (afuera,))
+        self.c.commit()
+        with self.assertRaises(SystemExit):
+            evidence.run(self.cfg, creds_id=1, root=self.root, strict_root=True)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
 # Archivo: test_commands.py
 # Ruta: tests/test_commands.py
+import os
 import unittest
+from unittest import mock
 
 from redosint import commands
 from redosint.cli import build_parser
@@ -109,6 +111,84 @@ class TestCommands(unittest.TestCase):
         p = build_parser()
         self.assertEqual(p.parse_args(["gui"]).cmd, "gui")
         self.assertEqual(p.parse_args(["menu"]).cmd, "menu")
+
+
+    def test_db_vacuum(self):
+        cmd = commands.build_command("db-vacuum", self._st(), python="py")
+        self.assertEqual(cmd, ["py", "-m", "redosint", "db-vacuum",
+                               "--db", "/tmp/x.db"])
+
+    def test_export_evidence(self):
+        cmd = commands.build_command("export-evidence", self._st(run_id="3"),
+                                     python="py")
+        self.assertEqual(cmd[:4], ["py", "-m", "redosint", "export-evidence"])
+        self.assertIn("--run", cmd)
+        self.assertIn("3", cmd)
+        self.assertIn("--out", cmd)
+
+    def test_export_evidence_sin_run(self):
+        cmd = commands.build_command("export-evidence", self._st(run_id=""),
+                                     python="py")
+        self.assertNotIn("--run", cmd)
+
+    def test_report_firma(self):
+        self.assertIn("--sign", commands.build_command(
+            "report", self._st(sign=True), python="py"))
+        self.assertNotIn("--sign", commands.build_command(
+            "report", self._st(), python="py"))
+
+    def test_vacuum_y_export_evidence_sin_root(self):
+        self.assertFalse(commands.needs_root("db-vacuum"))
+        self.assertFalse(commands.needs_root("export-evidence"))
+
+    def test_strict_root_cli_wiring(self):
+        p = build_parser()
+        self.assertTrue(p.parse_args(["evidence", "--host", "1.2.3.4",
+                                      "--strict-root"]).strict_root)
+        self.assertTrue(p.parse_args(["export-evidence",
+                                      "--strict-root"]).strict_root)
+
+    def test_passphrase_va_por_descriptor(self):
+        cmd = commands.build_command("creds", self._st(passphrase="secreta"),
+                                     python="py")
+        self.assertEqual(cmd[3:5], ["--passphrase-fd", "0"])
+        self.assertEqual(cmd[5], "creds")
+
+    def test_sin_passphrase_no_agrega_descriptor(self):
+        cmd = commands.build_command("creds", self._st(), python="py")
+        self.assertNotIn("--passphrase-fd", cmd)
+
+    def test_db_passwd_no_usa_descriptor(self):
+        cmd = commands.build_command("db-passwd", self._st(passphrase="secreta"),
+                                     python="py")
+        self.assertNotIn("--passphrase-fd", cmd)
+
+    def test_db_passwd_sin_root(self):
+        self.assertFalse(commands.needs_root("db-passwd"))
+
+    def test_parser_acepta_passphrase_fd(self):
+        a = build_parser().parse_args(["--passphrase-fd", "0", "init",
+                                       "--db", "/tmp/x.db"])
+        self.assertEqual(a.passphrase_fd, 0)
+
+    def test_leer_passphrase_de_un_tubo(self):
+        from redosint import cli
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        os.write(w, b"secreta\n")
+        os.close(w)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            cli._leer_passphrase(r)
+            self.assertEqual(os.environ["REDOSINT_PASSPHRASE"], "secreta")
+
+    def test_passphrase_fd_despues_del_subcomando(self):
+        from redosint import cli
+        argv, fd = cli._extraer_passphrase_fd(
+            ["status", "--db", "/tmp/x.db", "--passphrase-fd", "0"])
+        self.assertEqual(fd, 0)
+        self.assertNotIn("--passphrase-fd", argv)
+        a = build_parser().parse_args(argv)
+        self.assertEqual(a.cmd, "status")
 
 
 if __name__ == "__main__":

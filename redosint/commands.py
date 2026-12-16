@@ -19,7 +19,8 @@ def python_executable():
 
 
 # Acciones que necesitan root de verdad: socket raw, iw, modo monitor.
-# hosts, creds-list y evidence solo leen la DB, asi que no disparan pkexec.
+# hosts, creds-list, evidence, export-evidence, db-vacuum y db-passwd no lo necesitan:
+# leen/escriben archivos que ya devolvimos al usuario. Sin pkexec.
 ROOT_ACTIONS = {"monitor-add", "monitor-up", "selftest", "sweep",
                 "sniff-wifi", "sniff-lan", "creds", "poison", "sniff-all",
                 "cpe"}
@@ -27,7 +28,8 @@ ROOT_ACTIONS = {"monitor-add", "monitor-up", "selftest", "sweep",
 ACTIONS = ("init", "status", "monitor-add", "monitor-up", "selftest",
            "sweep", "sniff-wifi", "sniff-lan", "creds", "poison", "sniff-all",
            "hosts", "creds-list", "evidence", "cpe", "sector", "recover",
-           "replay", "export", "crack", "report")
+           "replay", "export", "db-passwd", "export-evidence", "db-vacuum",
+           "crack", "report")
 
 # Acciones que emiten y por lo tanto no admiten GHOST.
 TX_ACTIONS = {"poison", "cpe"}
@@ -67,6 +69,8 @@ class GuiState:
     creds_host: str = ""
     evidence_kind: str = "creds"
     evidence_id: str = "1"
+    sign: bool = False
+    passphrase: str = ""
 
 
 def _split(value):
@@ -94,6 +98,14 @@ def _common(st):
 
 
 def build_command(action, st, python=None):
+    """Igual que _build, pero inyecta la passphrase por el descriptor 0."""
+    args = _build(action, st, python)
+    if st.passphrase and action != "db-passwd":
+        args[3:3] = ["--passphrase-fd", "0"]
+    return args
+
+
+def _build(action, st, python=None):
     """Devuelve argv para lanzar el CLI. Lanza ValueError si falta un dato."""
     validate(st.profile, st.vantage)
     python = python or python_executable()
@@ -217,7 +229,23 @@ def build_command(action, st, python=None):
             args += ["--out", st.out]
         if st.show_secrets:
             args.append("--show-secrets")
+        if st.sign:
+            args.append("--sign")
         return args + _db(st)
+
+    if action == "export-evidence":
+        args = [python, "-m", "redosint", "export-evidence"]
+        if st.run_id.strip():
+            args += ["--run", st.run_id.strip()]
+        if st.out:
+            args += ["--out", st.out]
+        return args + _db(st)
+
+    if action == "db-vacuum":
+        return [python, "-m", "redosint", "db-vacuum"] + _db(st)
+
+    if action == "db-passwd":
+        return [python, "-m", "redosint", "db-passwd"] + _db(st)
 
     if action in ("init", "status"):
         return [python, "-m", "redosint", action] + _db(st)
