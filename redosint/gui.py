@@ -54,7 +54,8 @@ class App:
         self.root.title("redosint — GHOST")
         self.root.geometry("1180x940")
         self.root.columnconfigure(0, weight=1)
-        self.root.rowconfigure(3, weight=1)
+        self.root.rowconfigure(1, weight=3)
+        self.root.rowconfigure(2, weight=2)
 
         style = ttk.Style(self.root)
         try:
@@ -96,8 +97,14 @@ class App:
         self.preview = tk.StringVar(value="")
         self.sign = tk.BooleanVar(value=False)
 
-        cfg = ttk.LabelFrame(self.root, text="Configuración")
-        cfg.grid(row=0, column=0, sticky="we", padx=10, pady=(10, 4))
+        self.settings_nb = ttk.Notebook(self.root)
+        self.settings_nb.grid(row=0, column=0, sticky="we", padx=10, pady=(10, 4))
+        cfg = ttk.Frame(self.settings_nb)
+        acts = ttk.Frame(self.settings_nb)
+        filt = ttk.Frame(self.settings_nb)
+        self.settings_nb.add(cfg, text="Configuración")
+        self.settings_nb.add(acts, text="Qué hacer")
+        self.settings_nb.add(filt, text="Filtros de barrido y sector")
         for i in range(4):
             cfg.columnconfigure(i, weight=1 if i % 2 else 0)
 
@@ -172,8 +179,6 @@ class App:
         ttk.Label(cfg, textvariable=self.preview, foreground="#8ad6ff").grid(
             row=10, column=0, columnspan=4, sticky="w", padx=6, pady=(2, 6))
 
-        acts = ttk.LabelFrame(self.root, text="Qué hacer")
-        acts.grid(row=1, column=0, sticky="we", padx=10, pady=4)
         for i in range(5):
             acts.columnconfigure(i, weight=1)
 
@@ -209,8 +214,6 @@ class App:
             self.buttons[action] = (btn, root_only)
         self.buttons["poison"][0].configure(state="disabled")
 
-        filt = ttk.LabelFrame(self.root, text="Filtros de barrido y sector")
-        filt.grid(row=2, column=0, sticky="we", padx=10, pady=4)
         for i in range(4):
             filt.columnconfigure(i, weight=1 if i % 2 else 0)
         ttk.Label(filt, text="Rol").grid(row=0, column=0, sticky="w", padx=6, pady=3)
@@ -250,7 +253,7 @@ class App:
                             row=6, column=2, columnspan=2, sticky="w", padx=6, pady=3)
 
         self.nb = ttk.Notebook(self.root)
-        self.nb.grid(row=3, column=0, sticky="nsew", padx=10, pady=4)
+        self.nb.grid(row=1, column=0, sticky="nsew", padx=10, pady=4)
 
         self.tree = ttk.Treeview(self.nb, columns=("role", "kind", "id", "label",
                                                    "provider", "creds", "score"),
@@ -293,7 +296,7 @@ class App:
         self.nb.add(frame2, text="Credenciales")
 
         logf = ttk.LabelFrame(self.root, text="Salida")
-        logf.grid(row=4, column=0, sticky="nsew", padx=10, pady=4)
+        logf.grid(row=2, column=0, sticky="nsew", padx=10, pady=4)
         logf.columnconfigure(0, weight=1)
         logf.rowconfigure(0, weight=1)
         self.log = scrolledtext.ScrolledText(logf, height=12, wrap="word",
@@ -301,7 +304,7 @@ class App:
         self.log.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
 
         bottom = ttk.Frame(self.root)
-        bottom.grid(row=5, column=0, sticky="we", padx=10, pady=(0, 10))
+        bottom.grid(row=3, column=0, sticky="we", padx=10, pady=(0, 10))
         bottom.columnconfigure(0, weight=1)
         self.status = ttk.Label(bottom, text="listo")
         self.status.grid(row=0, column=0, sticky="w")
@@ -384,7 +387,7 @@ class App:
             potfile=self.potfile.get().strip(),
             wordlist=self.wordlist.get().strip(),
             pcap=self.pcap.get().strip(), ssid=self.ssid.get().strip(),
-            passphrase=self.passphrase.get(),
+            passphrase=self.passphrase.get(), pass_fd=True,
             evidence_kind=self.evidence_kind.get(),
             evidence_id=self.evidence_id.get().strip(),
             sign=bool(self.sign.get()))
@@ -417,11 +420,8 @@ class App:
         log.info("acción=%s cmd=%s", action, " ".join(cmd))
         self._append("$ " + " ".join(cmd))
         self._set_running(True)
-        kwargs = {}
-        if action == "db-passwd":
-            kwargs["stdin"] = subprocess.DEVNULL
-        elif self.passphrase.get():
-            kwargs["stdin"] = subprocess.PIPE
+        kwargs = ({"stdin": subprocess.DEVNULL} if action == "db-passwd"
+                  else {"stdin": subprocess.PIPE})
         try:
             self.proc = subprocess.Popen(
                 cmd, cwd=BASE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

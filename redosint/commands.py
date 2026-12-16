@@ -71,6 +71,7 @@ class GuiState:
     evidence_id: str = "1"
     sign: bool = False
     passphrase: str = ""
+    pass_fd: bool = False
 
 
 def _split(value):
@@ -100,7 +101,7 @@ def _common(st):
 def build_command(action, st, python=None):
     """Igual que _build, pero inyecta la passphrase por el descriptor 0."""
     args = _build(action, st, python)
-    if st.passphrase and action != "db-passwd":
+    if st.pass_fd and action != "db-passwd":
         args[3:3] = ["--passphrase-fd", "0"]
     return args
 

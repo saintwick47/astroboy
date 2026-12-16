@@ -149,7 +149,8 @@ class TestCommands(unittest.TestCase):
                                       "--strict-root"]).strict_root)
 
     def test_passphrase_va_por_descriptor(self):
-        cmd = commands.build_command("creds", self._st(passphrase="secreta"),
+        cmd = commands.build_command("creds", self._st(passphrase="secreta",
+                                                       pass_fd=True),
                                      python="py")
         self.assertEqual(cmd[3:5], ["--passphrase-fd", "0"])
         self.assertEqual(cmd[5], "creds")
@@ -189,6 +190,14 @@ class TestCommands(unittest.TestCase):
         self.assertNotIn("--passphrase-fd", argv)
         a = build_parser().parse_args(argv)
         self.assertEqual(a.cmd, "status")
+
+    def test_pass_fd_inyecta_aunque_el_campo_este_vacio(self):
+        cmd = commands.build_command("creds", self._st(pass_fd=True), python="py")
+        self.assertEqual(cmd[3:5], ["--passphrase-fd", "0"])
+
+    def test_sin_pass_fd_no_inyecta(self):
+        cmd = commands.build_command("creds", self._st(), python="py")
+        self.assertNotIn("--passphrase-fd", cmd)
 
 
 if __name__ == "__main__":

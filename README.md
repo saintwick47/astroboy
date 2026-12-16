@@ -96,10 +96,13 @@ No usa `sudo`; los binarios del sistema se instalan aparte (el script imprime el
 - `python -m redosint gui`: ventana explícita.
 - `python -m redosint menu`: menú de texto explícito.
 
-La ventana tiene un solo botón **Barrido**, con vantage `auto`: elige LAN si no
-hay monitor y WiFi si hay radio. La ventana permite elegir perfil, vantage, interfaz, monitor, DB, canales y
-ejecutar init, estado, monitor, selftest, barrido, sniff-*, poison, sector,
-recover, replay, evidence, export, crack, hosts, creds-list e informe. Las acciones que necesitan root usan
+La ventana agrupa **Configuración**, **Qué hacer** y **Filtros de barrido y
+sector** en tres pestañas; debajo quedan los resultados (Nodos/Credenciales),
+la salida y los botones. Tiene un solo botón **Barrido**, con vantage `auto`:
+elige LAN si no hay monitor y WiFi si hay radio. La ventana permite elegir
+perfil, vantage, interfaz, monitor, DB, canales y ejecutar init, estado,
+monitor, selftest, barrido, sniff-*, poison, sector, recover, replay, evidence,
+export, crack, hosts, creds-list e informe. Las acciones que necesitan root usan
 `pkexec` (GUI) o `sudo` (menú).
 
 ## Uso por CLI (opcional)
@@ -314,7 +317,7 @@ nueva, hacé backup del archivo.
 Cubren flags, migraciones (incluida la ventana de crash y concurrencia), dedupe,
 cifrado, NTLM Type 2/3, muestreo de prefijos, reporte, EAP, canal/frecuencia,
 probe response, mDNS/ARP, perfiles GHOST/SHADOW y construcción de paquetes
-LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 210 tests.
+LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 212 tests.
 
 ## OPSEC
 
