@@ -199,6 +199,11 @@ class TestCommands(unittest.TestCase):
         cmd = commands.build_command("creds", self._st(), python="py")
         self.assertNotIn("--passphrase-fd", cmd)
 
+    def test_db_sale_absoluta(self):
+        cmd = commands.build_command("db-vacuum", self._st(db="rel/x.db"),
+                                     python="py")
+        self.assertEqual(cmd[-1], os.path.abspath("rel/x.db"))
+
 
 if __name__ == "__main__":
     unittest.main()

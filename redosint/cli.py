@@ -425,6 +425,14 @@ def _extraer_passphrase_fd(argv):
     return out, fd
 
 
+def _absolutas(a):
+    """pkexec arranca en /root: ninguna ruta relativa debe sobrevivir."""
+    for campo in ("db", "out", "pcap", "wordlist", "potfile", "hashcat"):
+        valor = getattr(a, campo, None)
+        if isinstance(valor, str) and valor:
+            setattr(a, campo, os.path.abspath(os.path.expanduser(valor)))
+
+
 def _leer_passphrase(fd):
     """Toma la passphrase del descriptor y la deja en el entorno del proceso."""
     if fd is None:
@@ -445,6 +453,7 @@ def _main(argv=None):
         return _interactive()
     argv, fd = _extraer_passphrase_fd(argv)
     a = build_parser().parse_args(argv)
+    _absolutas(a)
     _leer_passphrase(fd)
     log.info("comando=%s", a.cmd)
     log.debug("args=%s", vars(a))
@@ -460,6 +469,12 @@ def _main(argv=None):
     log.debug("cfg db=%s out=%s iface=%s mon=%s profile=%s vantage=%s pcap=%s",
               cfg.db, cfg.out, cfg.iface, cfg.mon, cfg.profile, cfg.vantage_type,
               cfg.pcap)
+
+    # Gate de la clave: si la base pide passphrase, que falle aca y no a mitad
+    # de una captura, cuando ya hay sockets abiertos.
+    crypto.set_db(cfg.db)
+    if a.cmd != "db-passwd":
+        crypto.init()
 
     if a.cmd == "init":
         crypto.set_db(cfg.db)

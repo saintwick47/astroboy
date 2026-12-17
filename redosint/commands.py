@@ -86,8 +86,13 @@ def needs_tx(action):
     return action in TX_ACTIONS
 
 
+def _path(value):
+    """pkexec arranca en /root: las rutas salen absolutas desde la GUI."""
+    return os.path.abspath(os.path.expanduser(value))
+
+
 def _db(st):
-    return ["--db", st.db] if st.db else []
+    return ["--db", _path(st.db)] if st.db else []
 
 
 def _common(st):
@@ -191,7 +196,7 @@ def _build(action, st, python=None):
         if not st.pcap.strip():
             raise ValueError("replay requiere un archivo pcap")
         args = [python, "-m", "redosint", "replay",
-                "--pcap", st.pcap.strip(), "--profile", st.profile]
+                "--pcap", _path(st.pcap.strip()), "--profile", st.profile]
         if st.ssid.strip():
             args += ["--ssid", st.ssid.strip()]
         return args + _db(st)
@@ -202,11 +207,11 @@ def _build(action, st, python=None):
             args += ["--run", st.run_id.strip()]
         if action == "crack":
             if st.hashcat_path.strip():
-                args += ["--hashcat", st.hashcat_path.strip()]
+                args += ["--hashcat", _path(st.hashcat_path.strip())]
             if st.potfile.strip():
-                args += ["--potfile", st.potfile.strip()]
+                args += ["--potfile", _path(st.potfile.strip())]
             if st.wordlist.strip():
-                args += ["--wordlist", st.wordlist.strip()]
+                args += ["--wordlist", _path(st.wordlist.strip())]
         return args + _db(st)
 
     if action == "sector":
@@ -227,7 +232,7 @@ def _build(action, st, python=None):
     if action == "report":
         args = [python, "-m", "redosint", "report"]
         if st.out:
-            args += ["--out", st.out]
+            args += ["--out", _path(st.out)]
         if st.show_secrets:
             args.append("--show-secrets")
         if st.sign:
@@ -239,7 +244,7 @@ def _build(action, st, python=None):
         if st.run_id.strip():
             args += ["--run", st.run_id.strip()]
         if st.out:
-            args += ["--out", st.out]
+            args += ["--out", _path(st.out)]
         return args + _db(st)
 
     if action == "db-vacuum":

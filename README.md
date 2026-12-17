@@ -42,6 +42,9 @@ cambia al migrar: el ciphertext existente, las huellas de dedupe y el `key_id`
 siguen valiendo y la base no se recifra.
 
 `key.bin` vive junto a la base que cifra (`--db`), no en `data/` fijo.
+Bajo `pkexec` el proceso arranca en `/root`: pasá rutas absolutas. La ventana
+ya las resuelve antes de lanzar; en la CLI manual, `_absolutas()` solo puede
+prefijar `/root`, así que una ruta relativa apunta a otra base.
 
 | comando | efecto |
 |---|---|
@@ -317,7 +320,7 @@ nueva, hacé backup del archivo.
 Cubren flags, migraciones (incluida la ventana de crash y concurrencia), dedupe,
 cifrado, NTLM Type 2/3, muestreo de prefijos, reporte, EAP, canal/frecuencia,
 probe response, mDNS/ARP, perfiles GHOST/SHADOW y construcción de paquetes
-LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 212 tests.
+LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 217 tests.
 
 ## OPSEC
 
