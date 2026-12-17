@@ -26,6 +26,8 @@ def _pcap_args(s):
                    help="rotacion por tamano en MiB (default 32)")
     s.add_argument("--pcap-rotate-seconds", type=int, default=600,
                    help="rotacion por tiempo en segundos (default 600)")
+    s.add_argument("--pcap-max-total-mb", type=int, default=2048, metavar="MB",
+                   help="tope total de data/pcap; 0 desactiva la poda (default 2048)")
 
 
 def build_parser():
@@ -214,6 +216,8 @@ def _cfg(a):
         c.pcap_max_bytes = max(1, int(a.pcap_max_mb)) * 1024 * 1024
     if getattr(a, "pcap_rotate_seconds", None):
         c.pcap_rotate_seconds = max(5, int(a.pcap_rotate_seconds))
+    if getattr(a, "pcap_max_total_mb", None) is not None:
+        c.pcap_max_total_mb = max(0, int(a.pcap_max_total_mb))
     return c
 
 
@@ -238,6 +242,11 @@ def _stop_all(sniffers):
             s.stop()
         except Exception:
             pass
+
+
+def _podar(cfg, max_mb, conexion=None):
+    from . import retention
+    return retention.aplicar(cfg, max_mb, conexion=conexion)
 
 
 def _run_sniff(a, cfg):
@@ -279,6 +288,8 @@ def _run_sniff(a, cfg):
                           profile.value, vantage)
     cfg.run_id = run_id
     log.info("run_id=%s", run_id)
+    if cfg.pcap:
+        _podar(cfg, getattr(a, "pcap_max_total_mb", 2048), c)
     stop = {"v": False}
 
     sinks = []

@@ -11,8 +11,8 @@ import re
 import threading
 import time
 
-from . import capture, db, netguard
-from .modules import lan_passive, wifi_passive
+from . import capture, db, netguard, retention
+from .modules import creds, eapol, lan_passive, mschapv2, wifi_passive
 from .util import iface_exists, vendor
 
 log = logging.getLogger("redosint.sweep")
@@ -265,6 +265,9 @@ def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
             "provider": list(providers), "roles": list(roles)}
     run_id = db.start_run(c, "sweep", cfg.iface, json.dumps(meta),
                           p.value, vantage)
+    if cfg.pcap:
+        retention.aplicar(cfg, getattr(cfg, "pcap_max_total_mb", 2048),
+                          conexion=c)
     stop = {"v": False}
 
     def _sig(*_):
@@ -288,22 +291,31 @@ def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
 
     sniffers = []
     sinks = []
+
+    def _sink(tag, linktype, iface):
+        sink = capture.Sink(run_id, iface, linktype=linktype, tag=tag,
+                            max_bytes=cfg.pcap_max_bytes,
+                            rotate_seconds=cfg.pcap_rotate_seconds,
+                            enabled=cfg.pcap)
+        sinks.append(sink)
+        return sink
+
     live = None
     degraded = None
     try:
         with ctx:
             if vantage in ("air", "both"):
-                sink = capture.make_sink(cfg, run_id, cfg.mon,
-                                         capture.LINK_RADIOTAP, "sweep-wifi")
-                if sink:
-                    sinks.append(sink)
-                sniffers.append(wifi_passive.start(cfg, stop, sink))
+                sniffers.append(wifi_passive.start(
+                    cfg, stop, _sink("wifi", capture.LINK_RADIOTAP, cfg.mon)))
+                sniffers.append(eapol.start(
+                    cfg, stop, _sink("eapol", capture.LINK_RADIOTAP, cfg.mon)))
+                sniffers.append(mschapv2.start(
+                    cfg, stop, _sink("mschap", capture.LINK_RADIOTAP, cfg.mon)))
             if vantage in ("wire", "both"):
-                sink = capture.make_sink(cfg, run_id, cfg.iface,
-                                         capture.LINK_ETHERNET, "sweep-lan")
-                if sink:
-                    sinks.append(sink)
-                sniffers.append(lan_passive.start(cfg, stop, sink))
+                sniffers.append(lan_passive.start(
+                    cfg, stop, _sink("lan", capture.LINK_ETHERNET, cfg.iface)))
+                sniffers.append(creds.start(
+                    cfg, stop, _sink("creds", capture.LINK_ETHERNET, cfg.iface)))
             live = threading.Thread(
                 target=_live, daemon=True,
                 args=(c, cfg, patterns, provider_rx, roles, enrich, stop, interval))

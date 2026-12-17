@@ -42,6 +42,7 @@ class Cfg:
     pcap: bool = True
     pcap_max_bytes: int = 32 * 1024 * 1024
     pcap_rotate_seconds: int = 600
+    pcap_max_total_mb: int = 2048
 
     @property
     def paranoid(self):
