@@ -42,7 +42,7 @@ def _build_nbns(pkt, me_ip, my_mac):
             resp)
 
 
-def start(cfg, stop):
+def start(cfg, stop, sink=None):
     me_ip = iface_ipv4(cfg.iface)
     if not me_ip:
         print(f"[poison] {cfg.iface} sin IPv4, se omite")
@@ -55,6 +55,8 @@ def start(cfg, stop):
     sent = {"llmnr": 0, "nbns": 0}
 
     def handle(pkt):
+        if sink is not None:
+            sink.write(pkt)
         try:
             if not pkt.haslayer(Ether) or not pkt.haslayer(IP) or not pkt.haslayer(UDP):
                 return

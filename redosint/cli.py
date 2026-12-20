@@ -349,7 +349,8 @@ def _run_sniff(a, cfg):
             if a.cmd == "poison" or (wants_lan and profile.can_tx
                                      and not cfg.no_local_tx):
                 print("[!] modulo ACTIVO: se emitiran respuestas LLMNR/NBNS")
-                sniffer = poison.start(cfg, stop)
+                sniffer = poison.start(cfg, stop, _sink(
+                    "poison", capture.LINK_ETHERNET, cfg.iface))
                 if sniffer is not None:
                     sniffers.append(sniffer)
 

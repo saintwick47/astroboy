@@ -293,11 +293,9 @@ def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
     sinks = []
 
     def _sink(tag, linktype, iface):
-        sink = capture.Sink(run_id, iface, linktype=linktype, tag=tag,
-                            max_bytes=cfg.pcap_max_bytes,
-                            rotate_seconds=cfg.pcap_rotate_seconds,
-                            enabled=cfg.pcap)
-        sinks.append(sink)
+        sink = capture.make_sink(cfg, run_id, iface, linktype, tag)
+        if sink is not None:
+            sinks.append(sink)
         return sink
 
     live = None

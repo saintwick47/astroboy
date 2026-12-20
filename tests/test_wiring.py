@@ -3,6 +3,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from scapy.all import ARP, Ether, IP, Raw, rdpcap
 from scapy.layers.inet import TCP
@@ -60,6 +61,32 @@ class TestWiring(unittest.TestCase):
         creds.handle(self.c, pkt, {}, {}, None)
         row = self.c.execute("SELECT pcap_file FROM creds").fetchone()
         self.assertIsNone(row["pcap_file"])
+
+class TestPoisonSink(unittest.TestCase):
+    def test_escribe_en_el_sink(self):
+        from scapy.all import Ether, IP, Raw, UDP
+        from redosint.modules import poison
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = type("Cfg", (), {"db": os.path.join(tmp, "x.db"),
+                                   "iface": "enp6s0", "mon": "mon0",
+                                   "profile": "shadow", "pcap": True})()
+            sink = mock.Mock()
+            capturado = {}
+
+            def falso(**kw):
+                capturado.update(kw)
+                return mock.Mock()
+
+            with mock.patch("redosint.modules.poison.iface_ipv4",
+                            return_value="192.168.1.10"),                  mock.patch("redosint.modules.poison.iface_mac",
+                            return_value="02:00:00:00:00:01"),                  mock.patch("redosint.modules.poison.AsyncSniffer",
+                            side_effect=falso):
+                poison.start(cfg, {"v": False}, sink)
+
+            capturado["prn"](Ether() / IP(dst="10.0.0.1") / UDP() /
+                             Raw(load=b"x"))
+        sink.write.assert_called_once()
 
 
 if __name__ == "__main__":

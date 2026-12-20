@@ -93,6 +93,7 @@ class Sink:
         self.seq += 1
         path = self._name(self.seq)
         writer = PcapWriter(path, linktype=self.linktype, sync=True)
+        os.chmod(path, 0o600)
         ownership.give_back(path)
         self._writer = writer
         self.path = path

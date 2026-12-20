@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+import stat
 import tempfile
 import unittest
 from unittest import mock
@@ -27,6 +28,11 @@ class TestSink(unittest.TestCase):
         sink = capture.Sink(7, "enp6s0", root=self.tmp.name, **kw)
         self.addCleanup(sink.close)
         return sink
+
+    def test_archivo_0600(self):
+        sink = self._sink()
+        path, _ = sink.write(frames(1)[0])
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
 
     def test_deshabilitado_no_escribe(self):
         sink = self._sink(enabled=False)
