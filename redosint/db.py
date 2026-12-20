@@ -242,6 +242,14 @@ def _migrate_7(c):
         _add_column(c, "hosts", column, decl)
 
 
+def _migrate_8(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS rdap(
+        cidr TEXT PRIMARY KEY,
+        handle TEXT,
+        org TEXT,
+        ts TEXT)""")
+
+
 # Cada migracion es (version, funcion). Se aplican en orden y solo una vez.
 # Regla: nunca editar una migracion ya publicada; agregar la siguiente.
 MIGRATIONS = [
@@ -252,6 +260,7 @@ MIGRATIONS = [
     (5, _migrate_5),
     (6, _migrate_6),
     (7, _migrate_7),
+    (8, _migrate_8),
 ]
 
 

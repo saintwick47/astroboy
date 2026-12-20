@@ -135,6 +135,13 @@ def build_parser():
     s.add_argument("--show-secrets", action="store_true")
     s.add_argument("--json", action="store_true")
 
+    s = sub.add_parser("rdap", help="titular de los bloques por RDAP (HTTP)")
+    s.add_argument("--db")
+    s.add_argument("--max", type=int, default=20,
+                   help="tope de bloques por corrida (default 20)")
+    s.add_argument("--profile", choices=("ghost", "shadow", "operator"), default=None)
+    s.add_argument("--no-third-party", action="store_true")
+
     s = sub.add_parser("cpe", help="audita el panel del modem (activo, emite)")
     s.add_argument("--db")
     s.add_argument("--host")
@@ -569,6 +576,10 @@ def _main(argv=None):
         from . import sweep
         return sweep.creds_view(cfg, show_secrets=a.show_secrets, host=a.host,
                                 as_json=a.json)
+
+    if a.cmd == "rdap":
+        from .modules import rdap
+        return rdap.run(cfg, max_objetivos=a.max)
 
     if a.cmd == "cpe":
         from .modules import cpe

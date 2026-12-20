@@ -86,6 +86,10 @@ avisa y deja el total por encima. Bloquean el borrado las referencias de
 al borrar: `evidence --host` de una corrida podada deja de abrir,
 `evidence --creds` no.
 
+Los objetivos de `rdap` se ordenan por score: rol del equipo y credenciales
+capturadas, con techo de 5 credenciales. Se consulta un bloque por vez, el mejor
+host de cada uno.
+
 ## Requisitos
 
 - Python 3.10+ (probado en 3.14.10)
@@ -174,6 +178,9 @@ export, crack, hosts, creds-list e informe. Las acciones que necesitan root usan
     # material WPA (PMKID/EAPOL/MSCHAP) a hashcat
     python -m redosint export --run 1
     python -m redosint crack  --run 1
+
+    # titular de bloques por RDAP (HTTP; requiere shadow/operator)
+    python -m redosint rdap --profile shadow --max 3
 
     # informes
     python -m redosint report --out informes
@@ -330,7 +337,7 @@ nueva, hacé backup del archivo.
 Cubren flags, migraciones (incluida la ventana de crash y concurrencia), dedupe,
 cifrado, NTLM Type 2/3, muestreo de prefijos, reporte, EAP, canal/frecuencia,
 probe response, mDNS/ARP, perfiles GHOST/SHADOW y construcción de paquetes
-LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 230 tests.
+LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 243 tests.
 
 ## OPSEC
 
