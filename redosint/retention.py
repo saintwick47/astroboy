@@ -15,8 +15,11 @@ from .evidence import PCAP_ROOT
 
 log = logging.getLogger("redosint.retention")
 
-# Tablas que pueden apuntar a un pcap. Se saltean las que no tengan la columna.
-TABLAS = ("creds", "hosts", "bssid", "wifi_cred", "eap")
+# Tablas cuya referencia BLOQUEA el borrado: sin el pcap no hay evidencia.
+TABLAS = ("creds", "wifi_cred", "eap")
+
+# Tablas que solo apuntan: al borrar el archivo se limpian.
+LIMPIAR = ("hosts", "bssid")
 
 
 def _referenced(c):
@@ -46,9 +49,24 @@ def _inventario(root):
             except OSError:
                 continue
             total += info.st_size
-            archivos.append((info.st_mtime, info.st_size, os.path.realpath(path)))
+            archivos.append((info.st_mtime, info.st_size,
+                             os.path.realpath(path), path))
     archivos.sort()
     return archivos, total
+
+
+def _limpiar(c, real, crudo):
+    """Saca las referencias colgantes de las tablas que no bloquean."""
+    for tabla in LIMPIAR:
+        cols = {fila[1] for fila in c.execute(f"PRAGMA table_info({tabla})")}
+        if "pcap_file" not in cols:
+            continue
+        sets = ["pcap_file=NULL"]
+        if "frame_no" in cols:
+            sets.append("frame_no=NULL")
+        c.execute(f"UPDATE {tabla} SET {', '.join(sets)} "
+                  f"WHERE pcap_file IN (?, ?)", (real, crudo))
+    c.commit()
 
 
 def prune(cfg, max_bytes, root=PCAP_ROOT, keep=(), conexion=None):
@@ -68,30 +86,30 @@ def prune(cfg, max_bytes, root=PCAP_ROOT, keep=(), conexion=None):
     resultado["total"] = total
     if total <= max_bytes:
         return resultado
-    if conexion is None:
-        c = db.conn(cfg.db)
-        try:
-            refs = _referenced(c)
-        finally:
+    cerrar = conexion is None
+    c = db.conn(cfg.db) if cerrar else conexion
+    try:
+        refs = _referenced(c)
+        protegidos = refs | {os.path.realpath(p) for p in keep}
+        for _mtime, tamano, real, crudo in archivos:
+            if total <= max_bytes:
+                break
+            if real in protegidos:
+                continue
+            try:
+                os.unlink(crudo)
+            except OSError as exc:
+                log.warning("no se pudo podar %s: %s", crudo, exc)
+                continue
+            _limpiar(c, real, crudo)
+            total -= tamano
+            resultado["deleted"] += 1
+            resultado["freed"] += tamano
+        resultado["total"] = total
+        return resultado
+    finally:
+        if cerrar:
             db.close(cfg.db)
-    else:
-        refs = _referenced(conexion)
-    protegidos = refs | {os.path.realpath(p) for p in keep}
-    for _mtime, tamano, path in archivos:
-        if total <= max_bytes:
-            break
-        if path in protegidos:
-            continue
-        try:
-            os.unlink(path)
-        except OSError as exc:
-            log.warning("no se pudo podar %s: %s", path, exc)
-            continue
-        total -= tamano
-        resultado["deleted"] += 1
-        resultado["freed"] += tamano
-    resultado["total"] = total
-    return resultado
 
 
 def aplicar(cfg, max_mb, conexion=None):

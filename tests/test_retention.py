@@ -29,6 +29,11 @@ class Base(unittest.TestCase):
                        "VALUES('ftp','a',?,1)", (path,))
         self.c.commit()
 
+    def _host(self, path):
+        self.c.execute("INSERT INTO hosts(ip,pcap_file,frame_no) "
+                       "VALUES('10.0.0.7',?,1)", (path,))
+        self.c.commit()
+
 
 class TestPoda(Base):
     def test_borra_del_mas_viejo_al_mas_nuevo(self):
@@ -85,6 +90,34 @@ class TestPoda(Base):
             fh.write(b"x" * 400)
         retention.prune(self.cfg, 10, root=self.root)
         self.assertTrue(os.path.exists(otro))
+
+    def test_host_no_bloquea_y_se_limpia(self):
+        viejo = self._pcap("a.pcap", mtime=1_000_000)
+        self._pcap("b.pcap", mtime=2_000_000)
+        self._host(viejo)
+        retention.prune(self.cfg, 500, root=self.root, conexion=self.c)
+        self.assertFalse(os.path.exists(viejo))
+        fila = self.c.execute("SELECT pcap_file, frame_no FROM hosts").fetchone()
+        self.assertIsNone(fila[0])
+        self.assertIsNone(fila[1])
+
+    def test_bssid_no_bloquea_y_se_limpia(self):
+        viejo = self._pcap("a.pcap", mtime=1_000_000)
+        self._pcap("b.pcap", mtime=2_000_000)
+        self.c.execute("INSERT INTO bssid(bssid,pcap_file,frame_no) "
+                       "VALUES('02:00:00:00:00:02',?,1)", (viejo,))
+        self.c.commit()
+        retention.prune(self.cfg, 500, root=self.root, conexion=self.c)
+        self.assertFalse(os.path.exists(viejo))
+        fila = self.c.execute("SELECT pcap_file, frame_no FROM bssid").fetchone()
+        self.assertIsNone(fila[0])
+
+    def test_credencial_bloquea_aunque_haya_otros_candidatos(self):
+        cred = self._pcap("a.pcap", mtime=1_000_000)
+        self._pcap("b.pcap", mtime=2_000_000)
+        self._ref(cred)
+        retention.prune(self.cfg, 500, root=self.root, conexion=self.c)
+        self.assertTrue(os.path.exists(cred))
 
 
 if __name__ == "__main__":

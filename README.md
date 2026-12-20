@@ -81,7 +81,10 @@ captura los pcap no referenciados por antigüedad hasta bajar el tope. **El tope
 se aplica al arrancar, no al cerrar**: si `data/pcap` tiene 3 GiB y arrancás
 `creds` con tope de 2 GiB, se poda antes de capturar el primer frame. Nunca
 borra archivos referenciados ni de la corrida actual; si todo está referenciado,
-avisa y deja el total por encima.
+avisa y deja el total por encima. Bloquean el borrado las referencias de
+`creds`, `wifi_cred` y `eap`. Las de `hosts` y `bssid` no bloquean y se limpian
+al borrar: `evidence --host` de una corrida podada deja de abrir,
+`evidence --creds` no.
 
 ## Requisitos
 
@@ -327,7 +330,7 @@ nueva, hacé backup del archivo.
 Cubren flags, migraciones (incluida la ventana de crash y concurrencia), dedupe,
 cifrado, NTLM Type 2/3, muestreo de prefijos, reporte, EAP, canal/frecuencia,
 probe response, mDNS/ARP, perfiles GHOST/SHADOW y construcción de paquetes
-LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 227 tests.
+LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 230 tests.
 
 ## OPSEC
 
