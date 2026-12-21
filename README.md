@@ -88,7 +88,8 @@ al borrar: `evidence --host` de una corrida podada deja de abrir,
 
 Los objetivos de `rdap` se ordenan por score: rol del equipo y credenciales
 capturadas, con techo de 5 credenciales. Se consulta un bloque por vez, el mejor
-host de cada uno.
+host de cada uno; `--muestra` (default 3) agrega hasta esa cantidad de hosts por
+bloque a la lista de objetivos.
 
 ## Requisitos
 
@@ -337,7 +338,7 @@ nueva, hacé backup del archivo.
 Cubren flags, migraciones (incluida la ventana de crash y concurrencia), dedupe,
 cifrado, NTLM Type 2/3, muestreo de prefijos, reporte, EAP, canal/frecuencia,
 probe response, mDNS/ARP, perfiles GHOST/SHADOW y construcción de paquetes
-LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 243 tests.
+LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 250 tests.
 
 ## OPSEC
 

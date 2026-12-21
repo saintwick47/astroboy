@@ -29,10 +29,10 @@ ACTIONS = ("init", "status", "monitor-add", "monitor-up", "selftest",
            "sweep", "sniff-wifi", "sniff-lan", "creds", "poison", "sniff-all",
            "hosts", "creds-list", "evidence", "cpe", "sector", "recover",
            "replay", "export", "db-passwd", "export-evidence", "db-vacuum",
-           "crack", "report")
+           "rdap", "crack", "report")
 
 # Acciones que emiten y por lo tanto no admiten GHOST.
-TX_ACTIONS = {"poison", "cpe"}
+TX_ACTIONS = {"poison", "cpe", "rdap"}
 
 
 @dataclass
@@ -183,6 +183,16 @@ def _build(action, st, python=None):
         if kind == "creds" and not ident.isdigit():
             raise ValueError("evidence requiere el id de una credencial")
         return [python, "-m", "redosint", "evidence", flag, ident] + _db(st)
+
+    if action == "rdap":
+        if st.profile == "ghost":
+            raise ValueError("rdap consulta HTTP; cambiá el perfil a shadow u operator")
+        args = [python, "-m", "redosint", "rdap", "--profile", st.profile]
+        if st.max_items:
+            args += ["--max", str(st.max_items)]
+        if st.no_third_party:
+            args.append("--no-third-party")
+        return args + _db(st)
 
     if action == "cpe":
         if st.profile == "ghost":

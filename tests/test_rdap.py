@@ -34,6 +34,9 @@ class Base(unittest.TestCase):
         parche = mock.patch.object(rdap.osint, "session", return_value=self.s)
         parche.start()
         self.addCleanup(parche.stop)
+        parche = mock.patch.object(rdap.time, "sleep")
+        parche.start()
+        self.addCleanup(parche.stop)
 
     def _host(self, ip, role="host"):
         self.c.execute("INSERT INTO hosts(ip,role,last_seen) VALUES(?,?,datetime('now'))",
@@ -125,6 +128,32 @@ class TestScore(Base):
         c = db.conn(self.cfg.db)
         self.assertEqual(c.execute(
             "SELECT COUNT(*) FROM rdap").fetchone()[0], 1)
+
+
+class TestMuestra(Base):
+    def test_una_sola_por_bloque_con_muestra_uno(self):
+        self._host("200.3.12.7")
+        self._host("200.3.12.8")
+        rdap.run(self.cfg, max_objetivos=5, muestra=1)
+        self.assertEqual(self.s.get.call_count, 1)
+
+    def test_una_consulta_por_bloque_aunque_haya_muestra(self):
+        for i in (7, 8, 9):
+            self._host(f"200.3.13.{i}")
+        rdap.run(self.cfg, max_objetivos=5, muestra=3)
+        self.assertEqual(self.s.get.call_count, 1)
+
+    def test_muestra_acota_la_lista(self):
+        for i in (7, 8, 9, 10):
+            self._host(f"200.3.14.{i}")
+        lista = rdap.objetivos(self.c, 10, 2)
+        self.assertEqual(len(lista), 2)
+
+    def test_respeta_el_rate(self):
+        self.cfg.rate_rps = 2
+        self._host("200.3.16.7")
+        rdap.run(self.cfg)
+        rdap.time.sleep.assert_called_once_with(0.5)
 
 
 if __name__ == "__main__":

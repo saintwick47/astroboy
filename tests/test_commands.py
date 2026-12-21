@@ -85,7 +85,7 @@ class TestCommands(unittest.TestCase):
 
     def test_root_actions_dentro_de_actions(self):
         self.assertLessEqual(commands.ROOT_ACTIONS, set(commands.ACTIONS))
-        self.assertLessEqual(commands.TX_ACTIONS, commands.ROOT_ACTIONS)
+        self.assertLessEqual(commands.TX_ACTIONS, set(commands.ACTIONS))
 
     def test_perfil_invalido(self):
         with self.assertRaises(ValueError):
@@ -203,6 +203,20 @@ class TestCommands(unittest.TestCase):
         cmd = commands.build_command("db-vacuum", self._st(db="rel/x.db"),
                                      python="py")
         self.assertEqual(cmd[-1], os.path.abspath("rel/x.db"))
+
+    def test_rdap_comando(self):
+        cmd = commands.build_command("rdap", self._st(profile="shadow",
+                                                      max_items=5), python="py")
+        self.assertEqual(cmd[3], "rdap")
+        self.assertIn("--max", cmd)
+        self.assertIn("5", cmd)
+        self.assertIn("shadow", cmd)
+
+    def test_rdap_es_tx(self):
+        self.assertTrue(commands.needs_tx("rdap"))
+
+    def test_rdap_sin_root(self):
+        self.assertFalse(commands.needs_root("rdap"))
 
 
 if __name__ == "__main__":

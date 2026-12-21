@@ -199,6 +199,7 @@ class App:
             ("cpe", "Auditar CPE", True),
             ("sector", "Sector OSINT", False),
             ("recover", "Recover OSINT", False),
+            ("rdap", "Titular RDAP", False),
             ("replay", "Replay pcap", False),
             ("export", "Exportar hashcat", False),
             ("crack", "Crackear hashcat", False),

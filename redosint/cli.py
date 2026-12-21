@@ -138,7 +138,9 @@ def build_parser():
     s = sub.add_parser("rdap", help="titular de los bloques por RDAP (HTTP)")
     s.add_argument("--db")
     s.add_argument("--max", type=int, default=20,
-                   help="tope de bloques por corrida (default 20)")
+                   help="tope de objetivos por corrida (default 20)")
+    s.add_argument("--muestra", type=int, default=3,
+                   help="hosts por bloque en la lista de objetivos (default 3)")
     s.add_argument("--profile", choices=("ghost", "shadow", "operator"), default=None)
     s.add_argument("--no-third-party", action="store_true")
 
@@ -579,7 +581,7 @@ def _main(argv=None):
 
     if a.cmd == "rdap":
         from .modules import rdap
-        return rdap.run(cfg, max_objetivos=a.max)
+        return rdap.run(cfg, max_objetivos=a.max, muestra=a.muestra)
 
     if a.cmd == "cpe":
         from .modules import cpe

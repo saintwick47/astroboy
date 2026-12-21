@@ -17,6 +17,7 @@ log = logging.getLogger("redosint.modules.rdap")
 
 BASE = "https://rdap.lacnic.net/rdap/ip/"
 DEFAULT_MAX = 20
+DEFAULT_MUESTRA = 3
 PESO_ROL = {"gateway": 40, "cpe": 25, "nas": 20, "printer": 15, "iot": 10,
             "host": 0}
 PESO_DESCONOCIDO = 5
@@ -82,8 +83,12 @@ def store(c, cidr, info):
     c.commit()
 
 
-def objetivos(c, tope):
-    """(ip, puntaje) a consultar, uno por bloque y el mejor de cada bloque."""
+def objetivos(c, tope, muestra=DEFAULT_MUESTRA):
+    """Muestra de objetivos: el mejor de cada bloque y hasta muestra-1 mas.
+
+    Un bloque aporta a lo sumo `muestra` hosts, ordenados por score. La lista
+    sirve para una fase activa; las consultas HTTP siguen siendo una por bloque.
+    """
     filas = c.execute("""
         SELECT h.ip, h.role, h.last_seen,
                (SELECT COUNT(*) FROM creds cr WHERE cr.host = h.ip) AS creds
@@ -98,28 +103,34 @@ def objetivos(c, tope):
                            fila["last_seen"] or "", cidr, fila["ip"]))
     candidatos.sort(key=lambda x: x[1], reverse=True)
     candidatos.sort(key=lambda x: x[0], reverse=True)
-    vistos = set()
-    salida = []
+    por_bloque = {}
     for pts, _visto, cidr, ip in candidatos:
-        if cidr in vistos:
+        grupo = por_bloque.setdefault(cidr, [])
+        if len(grupo) >= max(1, muestra):
             continue
-        vistos.add(cidr)
-        salida.append((ip, pts))
+        grupo.append((ip, pts))
+    salida = []
+    for grupo in por_bloque.values():
+        salida.extend(grupo)
         if len(salida) >= tope:
             break
-    return salida
+    return salida[:tope]
 
 
-def run(cfg, max_objetivos=DEFAULT_MAX):
+def run(cfg, max_objetivos=DEFAULT_MAX, muestra=DEFAULT_MUESTRA):
     gate(cfg)
     tope = max(1, int(max_objetivos))
     c = db.conn(cfg.db)
     nuevos = 0
     try:
-        lista = objetivos(c, tope)
+        lista = objetivos(c, tope, muestra)
         s = osint.session()
+        consultados = set()
         for ip, pts in lista:
             cidr = cidr_of(ip)
+            if cidr in consultados:
+                continue
+            consultados.add(cidr)
             if cached(c, cidr) is not None:
                 continue
             info = fetch(s, cidr, allow_http=not cfg.no_third_party)
@@ -132,5 +143,6 @@ def run(cfg, max_objetivos=DEFAULT_MAX):
             time.sleep(1 / max(getattr(cfg, "rate_rps", 1) or 1, 1))
     finally:
         db.close(cfg.db)
-    print(f"[rdap] {len(lista)} bloques, {nuevos} consultas nuevas, "
-          f"tope {tope}")
+    print(f"[rdap] {len(lista)} objetivo{'s' if len(lista) != 1 else ''}, "
+          f"{len(consultados)} bloque{'s' if len(consultados) != 1 else ''}, "
+          f"{nuevos} consultas nuevas, tope {tope}")
