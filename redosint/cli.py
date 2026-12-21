@@ -18,6 +18,10 @@ log = logging.getLogger("redosint.cli")
 
 VIRTUAL_PREFIXES = ("docker", "veth", "br-", "virbr", "tun", "tap", "wg")
 
+# Fallos que no dependen del host: parkear, no quemar intentos.
+CONFIG_ERRORES = ("no existe la interfaz", "falta el binario", "necesita root",
+                  "usa --profile", "emite", "no se pudo abrir", "passphrase")
+
 
 def _pcap_args(s):
     s.add_argument("--no-pcap", action="store_true",
@@ -143,6 +147,14 @@ def build_parser():
                    help="hosts por bloque en la lista de objetivos (default 3)")
     s.add_argument("--profile", choices=("ghost", "shadow", "operator"), default=None)
     s.add_argument("--no-third-party", action="store_true")
+
+    s = sub.add_parser("auditar", help="audita los objetivos pendientes (activo)")
+    s.add_argument("--db")
+    s.add_argument("--profile", choices=("ghost", "shadow", "operator"), default=None)
+    s.add_argument("--max", type=int, default=5)
+    s.add_argument("--no-defaults", action="store_true")
+    s.add_argument("--reintentar", action="store_true",
+                   help="devuelve los objetivos parkeados a la cola y sale")
 
     s = sub.add_parser("cpe", help="audita el panel del modem (activo, emite)")
     s.add_argument("--db")
@@ -582,6 +594,46 @@ def _main(argv=None):
     if a.cmd == "rdap":
         from .modules import rdap
         return rdap.run(cfg, max_objetivos=a.max, muestra=a.muestra)
+
+    if a.cmd == "auditar":
+        from . import objetivos
+        if a.reintentar:
+            c = db.conn(cfg.db)
+            print(f"[auditar] {objetivos.reintentar(c)} objetivos reencolados")
+            return
+        from .profile import Profile
+        if not Profile.parse(cfg.profile).can_tx:
+            raise SystemExit("[error] auditar emite HTTP; usa --profile shadow u operator")
+        from .modules import cpe
+        c = db.conn(cfg.db)
+        lista = objetivos.pendientes(c, a.max)
+        if not lista:
+            print("[auditar] sin objetivos pendientes")
+            return
+        print(f"[auditar] {len(lista)} objetivos")
+        for ip in lista:
+            try:
+                cpe.run(cfg, host=ip, try_defaults=not a.no_defaults)
+            except SystemExit as exc:
+                texto = str(exc)
+                c = db.conn(cfg.db)
+                if any(m in texto for m in CONFIG_ERRORES):
+                    print(f"[auditar] {ip} error de entorno: {texto}")
+                    objetivos.marcar(c, ip, "error")
+                else:
+                    print(f"[auditar] {ip} fallo: {texto}")
+                    objetivos.marcar(c, ip, "fallo")
+                continue
+            except Exception as exc:
+                print(f"[auditar] {ip} error inesperado: {exc}")
+                c = db.conn(cfg.db)
+                objetivos.marcar(c, ip, "error")
+                continue
+            c = db.conn(cfg.db)
+            objetivos.marcar(c, ip, "hecho")
+        c = db.conn(cfg.db)
+        print(f"[auditar] cola: {objetivos.resumen(c)}")
+        return
 
     if a.cmd == "cpe":
         from .modules import cpe

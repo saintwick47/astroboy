@@ -124,6 +124,10 @@ def run(cfg, max_objetivos=DEFAULT_MAX, muestra=DEFAULT_MUESTRA):
     nuevos = 0
     try:
         lista = objetivos(c, tope, muestra)
+        from .. import objetivos as cola
+        for ip, pts in lista:
+            cola.encolar(c, ip, pts)
+        c.commit()
         s = osint.session()
         consultados = set()
         for ip, pts in lista:

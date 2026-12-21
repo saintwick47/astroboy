@@ -23,16 +23,16 @@ def python_executable():
 # leen/escriben archivos que ya devolvimos al usuario. Sin pkexec.
 ROOT_ACTIONS = {"monitor-add", "monitor-up", "selftest", "sweep",
                 "sniff-wifi", "sniff-lan", "creds", "poison", "sniff-all",
-                "cpe"}
+                "cpe", "auditar"}
 
 ACTIONS = ("init", "status", "monitor-add", "monitor-up", "selftest",
            "sweep", "sniff-wifi", "sniff-lan", "creds", "poison", "sniff-all",
-           "hosts", "creds-list", "evidence", "cpe", "sector", "recover",
+           "hosts", "creds-list", "evidence", "cpe", "auditar", "sector", "recover",
            "replay", "export", "db-passwd", "export-evidence", "db-vacuum",
            "rdap", "crack", "report")
 
 # Acciones que emiten y por lo tanto no admiten GHOST.
-TX_ACTIONS = {"poison", "cpe", "rdap"}
+TX_ACTIONS = {"poison", "cpe", "rdap", "auditar"}
 
 
 @dataclass
@@ -183,6 +183,14 @@ def _build(action, st, python=None):
         if kind == "creds" and not ident.isdigit():
             raise ValueError("evidence requiere el id de una credencial")
         return [python, "-m", "redosint", "evidence", flag, ident] + _db(st)
+
+    if action == "auditar":
+        if st.profile == "ghost":
+            raise ValueError("auditar emite HTTP; cambiá el perfil a shadow u operator")
+        args = [python, "-m", "redosint", "auditar", "--profile", st.profile]
+        if st.max_items:
+            args += ["--max", str(st.max_items)]
+        return args + _db(st)
 
     if action == "rdap":
         if st.profile == "ghost":

@@ -250,6 +250,17 @@ def _migrate_8(c):
         ts TEXT)""")
 
 
+def _migrate_9(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS objetivo(
+        ip TEXT PRIMARY KEY,
+        score INTEGER DEFAULT 0,
+        estado TEXT DEFAULT 'pendiente',
+        intentos INTEGER DEFAULT 0,
+        ts TEXT)""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_objetivo_cola "
+              "ON objetivo(estado, score DESC)")
+
+
 # Cada migracion es (version, funcion). Se aplican en orden y solo una vez.
 # Regla: nunca editar una migracion ya publicada; agregar la siguiente.
 MIGRATIONS = [
@@ -261,6 +272,7 @@ MIGRATIONS = [
     (6, _migrate_6),
     (7, _migrate_7),
     (8, _migrate_8),
+    (9, _migrate_9),
 ]
 
 

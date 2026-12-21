@@ -197,6 +197,7 @@ class App:
             ("hosts", "Ver nodos", False),
             ("creds-list", "Ver credenciales", False),
             ("cpe", "Auditar CPE", True),
+            ("auditar", "Auditar lista", True),
             ("sector", "Sector OSINT", False),
             ("recover", "Recover OSINT", False),
             ("rdap", "Titular RDAP", False),
