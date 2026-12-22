@@ -17,6 +17,7 @@ import os
 import re
 import time
 
+from scapy.layers.dot11 import RadioTap
 from scapy.utils import PcapWriter
 
 from . import ownership
@@ -75,6 +76,7 @@ class Sink:
         self.frames = 0
         self.files = 0
         self.errors = 0
+        self.descartes_linktype = 0
         self._writer = None
         self._opened_at = 0.0
         if self.enabled:
@@ -119,6 +121,15 @@ class Sink:
     def write(self, pkt):
         """Escribe el frame y devuelve (archivo, frame_no). (None, None) si no hay."""
         if not self.enabled:
+            return None, None
+        if self.linktype == LINK_RADIOTAP and not pkt.haslayer(RadioTap):
+            self.descartes_linktype += 1
+            if (self.descartes_linktype == 1
+                    or self.descartes_linktype % 1000 == 0):
+                log.warning(
+                    "linktype 127: frame sin radiotap descartado "
+                    "(%d descartados)", self.descartes_linktype,
+                )
             return None, None
         try:
             if self._needs_rotate():

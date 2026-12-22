@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from scapy.all import Ether, IP, Raw, rdpcap
+from scapy.layers.dot11 import Dot11, RadioTap
 from scapy.layers.inet import UDP
 
 from redosint import capture, db, evidence
@@ -33,6 +34,45 @@ class TestSink(unittest.TestCase):
         sink = self._sink()
         path, _ = sink.write(frames(1)[0])
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    def test_write_descarta_sin_radiotap_en_127(self):
+        sink = self._sink(linktype=capture.LINK_RADIOTAP)
+        self.assertEqual(sink.write(Ether() / IP()), (None, None))
+        self.assertEqual(sink.frames, 0)
+        self.assertEqual(sink.descartes_linktype, 1)
+        self.assertIsNone(sink.path)
+
+    def test_write_acepta_radiotap_en_127(self):
+        sink = self._sink(linktype=capture.LINK_RADIOTAP)
+        path, frame = sink.write(RadioTap() / Dot11())
+        self.assertIsNotNone(path)
+        self.assertEqual(frame, 1)
+        self.assertEqual(sink.frames, 1)
+
+    def test_write_no_descarta_en_linktype_1(self):
+        sink = self._sink()
+        path, frame = sink.write(Ether() / IP())
+        self.assertIsNotNone(path)
+        self.assertEqual(frame, 1)
+        self.assertEqual(sink.descartes_linktype, 0)
+
+    def test_descarte_no_incrementa_frame_no(self):
+        sink = self._sink(linktype=capture.LINK_RADIOTAP)
+        sink.write(Ether() / IP())
+        sink.write(Ether() / IP())
+        self.assertEqual(sink.frames, 0)
+        self.assertEqual(sink.frame_no, 0)
+        self.assertEqual(sink.descartes_linktype, 2)
+
+    def test_descarte_loguea_primero_y_cada_1000(self):
+        sink = self._sink(linktype=capture.LINK_RADIOTAP)
+        with self.assertLogs("redosint.capture", level="WARNING") as cm:
+            for _ in range(1000):
+                sink.write(Ether() / IP())
+        self.assertEqual(len(cm.output), 2)
+        self.assertIn("1 descartados", cm.output[0])
+        self.assertIn("1000 descartados", cm.output[1])
+        self.assertEqual(sink.descartes_linktype, 1000)
 
     def test_deshabilitado_no_escribe(self):
         sink = self._sink(enabled=False)
