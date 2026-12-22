@@ -162,12 +162,18 @@ class TestMonitorAdd(Base):
             util.monitor_add("wlp2s0", "mon0")
         self.assertIsNone(self.estado())
 
+    def test_address_antes_de_up(self):
+        util.monitor_add("wlp2s0", "mon0")
+        i_addr = next(i for i, c in enumerate(self.sys.cmds) if "address" in c)
+        i_up = next(i for i, c in enumerate(self.sys.cmds) if c == "ip link set mon0 up")
+        self.assertLess(i_addr, i_up)
+
 
 class TestEstado(Base):
     def test_corrupto_devuelve_none(self):
         with open(os.path.join(self.tmp, "monitor.json"), "w") as fh:
             fh.write("{{{")
-        self.assertIsNone(util._read_monitor_state())
+        self.assertIsNone(util.monitor_state())
 
     def test_permisos_0600(self):
         util.monitor_up("wlp2s0")
@@ -175,7 +181,7 @@ class TestEstado(Base):
         self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
 
     def test_sin_archivo_devuelve_none(self):
-        self.assertIsNone(util._read_monitor_state())
+        self.assertIsNone(util.monitor_state())
 
 
 if __name__ == "__main__":

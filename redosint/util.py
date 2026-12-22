@@ -247,7 +247,7 @@ def _write_monitor_state(data):
     return path
 
 
-def _read_monitor_state():
+def monitor_state():
     path = _monitor_state_path()
     try:
         raw = path.read_text(encoding="utf-8")
@@ -267,7 +267,7 @@ def _read_monitor_state():
     return data
 
 
-def _clear_monitor_state():
+def clear_monitor_state():
     try:
         _monitor_state_path().unlink()
     except FileNotFoundError:
@@ -297,7 +297,7 @@ def monitor_up(iface):
         run(["iw", "dev", iface, "set", "type", original])
         run(["ip", "link", "set", iface, "up"])
         if monitor_tipo(iface) == original:
-            _clear_monitor_state()
+            clear_monitor_state()
         else:
             log.warning("rollback de %s incompleto; queda %s",
                         iface, _monitor_state_path())
@@ -321,16 +321,16 @@ def monitor_add(phy_iface, mon="mon0"):
     try:
         run(["iw", "phy", f"phy{phy}", "interface", "add", mon, "type", "monitor"],
             check=True)
-        run(["ip", "link", "set", mon, "up"], check=True)
         mac = "02:00:00:%02x:%02x:%02x" % (random.randrange(256), random.randrange(256), random.randrange(256))
         run(["ip", "link", "set", mon, "address", mac], check=True)
+        run(["ip", "link", "set", mon, "up"], check=True)
     except Exception:
         if iface_exists(mon):
             run(["iw", "dev", mon, "del"])
         if iface_exists(mon):
             log.warning("no se pudo borrar %s; queda %s", mon, _monitor_state_path())
         else:
-            _clear_monitor_state()
+            clear_monitor_state()
         raise
     return mon
 
