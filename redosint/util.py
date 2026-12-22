@@ -2,13 +2,19 @@
 # Ruta: redosint/util.py
 import ipaddress
 import json
+import logging
 import math
 import os
 import random
 import re
 import shutil
 import subprocess
+import tempfile
 import time
+
+from pathlib import Path
+
+log = logging.getLogger("redosint.util")
 
 from .config import BASE
 
@@ -198,13 +204,104 @@ def iface_ipv4(iface):
     return m.group(1) if m else None
 
 
+def _run_dir():
+    """Directorio de estado de runtime, 0700. REDOSINT_RUN_DIR lo overridea."""
+    override = os.environ.get("REDOSINT_RUN_DIR")
+    candidatos = [Path(override)] if override else []
+    candidatos.append(Path("/run/redosint"))
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg:
+        candidatos.append(Path(xdg) / "redosint")
+    candidatos.append(Path(tempfile.gettempdir()) / f"redosint-{os.getuid()}")
+    ultimo = None
+    for base in candidatos:
+        try:
+            base.mkdir(parents=True, exist_ok=True, mode=0o700)
+        except OSError as exc:
+            ultimo = exc
+            continue
+        if base.is_dir():
+            return base
+    raise RuntimeError(f"sin directorio de estado de runtime: {ultimo}")
+
+
+def monitor_tipo(iface):
+    """Tipo actual de la interfaz ('managed', 'monitor', ...) o None si no se lee."""
+    rc, out, _err = run(["iw", "dev", iface, "info"])
+    if rc != 0:
+        return None
+    m = re.search(r"^\s*type\s+(\S+)", out, re.MULTILINE)
+    return m.group(1) if m else None
+
+
+def _monitor_state_path():
+    return _run_dir() / "monitor.json"
+
+
+def _write_monitor_state(data):
+    path = _monitor_state_path()
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    return path
+
+
+def _read_monitor_state():
+    path = _monitor_state_path()
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        log.warning("no se pudo leer %s: %s", path, exc)
+        return None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        log.warning("estado de monitor corrupto en %s: %s", path, exc)
+        return None
+    if not isinstance(data, dict):
+        log.warning("estado de monitor con forma invalida en %s", path)
+        return None
+    return data
+
+
+def _clear_monitor_state():
+    try:
+        _monitor_state_path().unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        log.warning("no se pudo borrar el estado de monitor: %s", exc)
+
+
 def monitor_up(iface):
     _need("iw")
     if not iface_exists(iface):
         raise RuntimeError(f"no existe la interfaz {iface}")
-    run(["ip", "link", "set", iface, "down"], check=True)
-    run(["iw", "dev", iface, "set", "type", "monitor"], check=True)
-    run(["ip", "link", "set", iface, "up"], check=True)
+    original = monitor_tipo(iface)
+    if original == "monitor":
+        log.info("%s ya esta en modo monitor", iface)
+        return iface
+    if original is None:
+        raise RuntimeError(f"no se pudo leer el tipo de {iface}")
+    _write_monitor_state({"modo": "convertida", "iface": iface, "mon": None,
+                          "tipo_original": original})
+    try:
+        run(["ip", "link", "set", iface, "down"], check=True)
+        run(["iw", "dev", iface, "set", "type", "monitor"], check=True)
+        run(["ip", "link", "set", iface, "up"], check=True)
+    except Exception:
+        run(["ip", "link", "set", iface, "down"])
+        run(["iw", "dev", iface, "set", "type", original])
+        run(["ip", "link", "set", iface, "up"])
+        if monitor_tipo(iface) == original:
+            _clear_monitor_state()
+        else:
+            log.warning("rollback de %s incompleto; queda %s",
+                        iface, _monitor_state_path())
+        raise
     return iface
 
 
@@ -219,10 +316,22 @@ def monitor_add(phy_iface, mon="mon0"):
     phy = m.group(1)
     if iface_exists(mon):
         raise RuntimeError(f"la interfaz {mon} ya existe; elegi otro nombre con --mon")
-    run(["iw", "phy", f"phy{phy}", "interface", "add", mon, "type", "monitor"], check=True)
-    run(["ip", "link", "set", mon, "up"], check=True)
-    mac = "02:00:00:%02x:%02x:%02x" % (random.randrange(256), random.randrange(256), random.randrange(256))
-    run(["ip", "link", "set", mon, "address", mac], check=True)
+    _write_monitor_state({"modo": "creada", "iface": phy_iface, "mon": mon,
+                          "tipo_original": None})
+    try:
+        run(["iw", "phy", f"phy{phy}", "interface", "add", mon, "type", "monitor"],
+            check=True)
+        run(["ip", "link", "set", mon, "up"], check=True)
+        mac = "02:00:00:%02x:%02x:%02x" % (random.randrange(256), random.randrange(256), random.randrange(256))
+        run(["ip", "link", "set", mon, "address", mac], check=True)
+    except Exception:
+        if iface_exists(mon):
+            run(["iw", "dev", mon, "del"])
+        if iface_exists(mon):
+            log.warning("no se pudo borrar %s; queda %s", mon, _monitor_state_path())
+        else:
+            _clear_monitor_state()
+        raise
     return mon
 
 
