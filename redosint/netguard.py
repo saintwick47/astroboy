@@ -108,7 +108,11 @@ def _apply_state(state):
     _run(["ip", "link", "set", "dev", iface, "down"])
     _run(["ip", "link", "set", "dev", iface, "address", new_mac])
     _run(["ip", "link", "set", "dev", iface, "up"])
-    _run(["iw", "dev", iface, "set", "txpower", "fixed", "100"])
+    rc, _, err = _run(["iw", "dev", iface, "set", "txpower", "fixed", "100"],
+                      check=False)
+    if rc != 0:
+        log.warning("txpower fijo no soportado en %s (%s); sigo sin limitar",
+                    iface, (err or "").strip() or "sin detalle")
     for unit in state["wpa"]:
         _run(["systemctl", "stop", unit])
 
@@ -138,6 +142,10 @@ def _restore_all():
     with _guardian.lock:
         states = list(_guardian.stack)
     for state in states:
+        try:
+            _restore_monitor_state(state["iface"], None)
+        except Exception:
+            log.warning("restauracion de modo monitor fallo", exc_info=True)
         _restore_state(state)
 
 
@@ -166,13 +174,57 @@ def _restore_handlers(saved):
         _guardian.handlers.clear()
 
 
+def _restore_monitor_state(iface, mon):
+    """Devuelve la interfaz a su tipo previo segun monitor.json. True si limpio."""
+    try:
+        data = util.monitor_state()
+    except Exception as exc:
+        log.warning("no se pudo leer el estado de monitor: %s", exc)
+        return False
+    if data is None:
+        return False
+    modo = data.get("modo")
+    if modo == "convertida":
+        if data.get("iface") != iface:
+            log.info("estado de monitor es de %s, sesion sobre %s: no se restaura",
+                     data.get("iface"), iface)
+            return False
+        original = data.get("tipo_original")
+        if not original:
+            return False
+        if util.monitor_tipo(iface) == original:
+            util.clear_monitor_state()
+            return True
+        _run(["ip", "link", "set", "dev", iface, "down"], check=False)
+        _run(["iw", "dev", iface, "set", "type", original], check=False)
+        _run(["ip", "link", "set", "dev", iface, "up"], check=False)
+        if util.monitor_tipo(iface) == original:
+            util.clear_monitor_state()
+            return True
+        log.warning("no se pudo devolver %s a %s; queda monitor.json",
+                    iface, original)
+        return False
+    if modo == "creada":
+        objetivo = data.get("mon") or mon
+        if objetivo and util.iface_exists(objetivo):
+            _run(["iw", "dev", objetivo, "del"], check=False)
+        if objetivo and util.iface_exists(objetivo):
+            log.warning("no se pudo borrar %s; queda monitor.json", objetivo)
+            return False
+        util.clear_monitor_state()
+        return True
+    log.warning("modo de monitor desconocido: %r", modo)
+    return False
+
+
 @contextlib.contextmanager
 def session(profile, vantage, iface, mon=None):
     """Sesion GHOST: MAC aleatoria, txpower bajo y wpa_supplicant abajo en air.
 
-    Se restaura en salida normal, excepcion, atexit y SIGINT/SIGTERM. Si algo
-    falla se lanza GhostDegraded y el llamador debe marcar la corrida como
-    ghost-degraded (no como GHOST).
+    Se restaura en salida normal, excepcion, atexit y SIGINT/SIGTERM. Si falla
+    MAC, wpa_supplicant o el cambio de tipo, se lanza GhostDegraded y el
+    llamador debe marcar la corrida como ghost-degraded (no como GHOST). El
+    txpower fijo es best-effort: si el driver no lo soporta, solo se avisa.
     """
     p, v = validate(profile, vantage)
     if p != Profile.GHOST or v != "air":
@@ -206,6 +258,10 @@ def session(profile, vantage, iface, mon=None):
         yield state
     finally:
         if state is not None:
+            try:
+                _restore_monitor_state(iface, mon)
+            except Exception:
+                log.warning("restauracion de modo monitor fallo", exc_info=True)
             _restore_state(state)
             with _guardian.lock:
                 try:

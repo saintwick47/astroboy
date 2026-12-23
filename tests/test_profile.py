@@ -43,6 +43,13 @@ class TestNetguardTx(unittest.TestCase):
 
 
 class TestSession(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(mock.patch.stopall)
+        mock.patch("redosint.util.monitor_state", return_value=None).start()
+        mock.patch("redosint.util.clear_monitor_state").start()
+        mock.patch("redosint.util.monitor_tipo", return_value="managed").start()
+        mock.patch("redosint.util.iface_exists", return_value=False).start()
+
     @mock.patch("redosint.netguard.os.geteuid", return_value=0)
     @mock.patch("redosint.netguard._iface_mac", return_value="aa:bb:cc:dd:ee:ff")
     @mock.patch("redosint.netguard._read_txpower", return_value="20.0")
@@ -87,9 +94,10 @@ class TestSession(unittest.TestCase):
         calls = []
 
         def fake(cmd, check=True):
-            calls.append(" ".join(cmd))
-            if "txpower" in cmd and "fixed" in cmd:
-                raise netguard.GhostDegraded("iw fallo")
+            j = " ".join(cmd)
+            calls.append(j)
+            if "address" in j and "02:00" in j:
+                raise netguard.GhostDegraded("address fallo")
             return 0, "", ""
 
         run.side_effect = fake
@@ -97,6 +105,91 @@ class TestSession(unittest.TestCase):
             with netguard.session("ghost", "air", "wlan0"):
                 pass
         self.assertTrue(any("address" in c and "aa:bb" in c for c in calls))
+
+    @mock.patch("redosint.netguard.os.geteuid", return_value=0)
+    @mock.patch("redosint.netguard._iface_mac", return_value="aa:bb:cc:dd:ee:ff")
+    @mock.patch("redosint.netguard._read_txpower", return_value=None)
+    @mock.patch("redosint.netguard._wpa_units", return_value=[])
+    @mock.patch("redosint.netguard._run")
+    def test_txpower_no_soportado_no_degrada(self, run, *_):
+        def fake(cmd, check=True):
+            if "txpower" in cmd:
+                if check:
+                    raise netguard.GhostDegraded("no soportado")
+                return 1, "", "Operation not supported"
+            return 0, "", ""
+
+        run.side_effect = fake
+        with netguard.session("ghost", "air", "wlan0") as state:
+            self.assertIsNotNone(state)
+
+    @mock.patch("redosint.netguard.os.geteuid", return_value=0)
+    @mock.patch("redosint.netguard._iface_mac", return_value="aa:bb:cc:dd:ee:ff")
+    @mock.patch("redosint.netguard._read_txpower", return_value=None)
+    @mock.patch("redosint.netguard._wpa_units", return_value=[])
+    @mock.patch("redosint.netguard._run", return_value=(0, "", ""))
+    def test_restaura_tipo_antes_de_mac(self, run, *_):
+        mock.patch("redosint.util.monitor_state", return_value={
+            "modo": "convertida", "iface": "wlan0", "mon": None,
+            "tipo_original": "managed"}).start()
+        tipos = iter(["monitor", "managed"])
+        mock.patch("redosint.util.monitor_tipo",
+                   side_effect=lambda _i: next(tipos)).start()
+        with netguard.session("ghost", "air", "wlan0"):
+            pass
+        cmds = [" ".join(c.args[0]) for c in run.call_args_list]
+        i_tipo = max(i for i, c in enumerate(cmds) if "set type managed" in c)
+        i_mac = next(i for i, c in enumerate(cmds) if "aa:bb:cc:dd:ee:ff" in c)
+        self.assertLess(i_tipo, i_mac)
+
+    @mock.patch("redosint.netguard.os.geteuid", return_value=0)
+    @mock.patch("redosint.netguard._iface_mac", return_value="aa:bb:cc:dd:ee:ff")
+    @mock.patch("redosint.netguard._read_txpower", return_value=None)
+    @mock.patch("redosint.netguard._wpa_units", return_value=[])
+    @mock.patch("redosint.netguard._run", return_value=(0, "", ""))
+    def test_iface_distinta_no_restaura_tipo(self, run, *_):
+        mock.patch("redosint.util.monitor_state", return_value={
+            "modo": "convertida", "iface": "wlp9s0", "mon": None,
+            "tipo_original": "managed"}).start()
+        with netguard.session("ghost", "air", "wlan0"):
+            pass
+        cmds = [" ".join(c.args[0]) for c in run.call_args_list]
+        self.assertFalse(any("set type" in c for c in cmds))
+
+    @mock.patch("redosint.netguard.os.geteuid", return_value=0)
+    @mock.patch("redosint.netguard._iface_mac", return_value="aa:bb:cc:dd:ee:ff")
+    @mock.patch("redosint.netguard._read_txpower", return_value=None)
+    @mock.patch("redosint.netguard._wpa_units", return_value=[])
+    @mock.patch("redosint.netguard._run", return_value=(0, "", ""))
+    def test_creada_borra_mon(self, run, *_):
+        mock.patch("redosint.util.monitor_state", return_value={
+            "modo": "creada", "iface": "wlan0", "mon": "mon0",
+            "tipo_original": None}).start()
+        existe = iter([True, False])
+        mock.patch("redosint.util.iface_exists",
+                   side_effect=lambda _i: next(existe, False)).start()
+        with netguard.session("ghost", "air", "wlan0"):
+            pass
+        cmds = [" ".join(c.args[0]) for c in run.call_args_list]
+        self.assertIn("iw dev mon0 del", cmds)
+
+    @mock.patch("redosint.netguard._run", return_value=(0, "", ""))
+    def test_restore_all_restaura_tipo(self, run):
+        state = {"iface": "wlan0", "mac": "aa:bb:cc:dd:ee:ff",
+                 "txpower": None, "wpa": [], "applied": True}
+        mock.patch("redosint.util.monitor_state", return_value={
+            "modo": "convertida", "iface": "wlan0", "mon": None,
+            "tipo_original": "managed"}).start()
+        tipos = iter(["monitor", "managed"])
+        mock.patch("redosint.util.monitor_tipo",
+                   side_effect=lambda _i: next(tipos)).start()
+        clear = mock.patch("redosint.util.clear_monitor_state").start()
+        netguard._guardian.stack.append(state)
+        self.addCleanup(netguard._guardian.stack.clear)
+        netguard._restore_all()
+        cmds = [" ".join(c.args[0]) for c in run.call_args_list]
+        self.assertTrue(any("set type managed" in c for c in cmds))
+        clear.assert_called_once()
 
     @mock.patch("redosint.netguard.os.geteuid", return_value=0)
     def test_wire_no_toca_radio(self, _uid):
