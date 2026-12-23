@@ -13,8 +13,8 @@ from scapy.layers.l2 import ARP, Ether
 from scapy.layers.netbios import NBNSQueryRequest
 
 from .. import db
-from ..util import (ROLE_PREC, cpe_hint, gateway_of, ip_is_noise, norm_mac,
-                    ts, vendor)
+from ..util import (ROLE_PREC, cpe_hint, gateway_of, iface_ipv4, ip_is_noise,
+                    norm_mac, run as util_run, ts, vendor)
 
 log = logging.getLogger("redosint.lan")
 
@@ -36,6 +36,91 @@ def _txt(v):
 
 def _ev(ev):
     return ev if ev else (None, None)
+
+
+def _read_proc_arp(iface):
+    try:
+        with open("/proc/net/arp", encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _parse_proc_arp(text, iface):
+    entries = []
+    for line in text.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 6 or parts[5] != iface:
+            continue
+        ip, flags, mac = parts[0], parts[2], norm_mac(parts[3])
+        try:
+            complete = bool(int(flags, 16) & 0x2)
+        except ValueError:
+            continue
+        if not complete or mac == "00:00:00:00:00:00":
+            continue
+        entries.append((ip, mac))
+    return entries
+
+
+def _parse_ip_neigh(text):
+    entries = []
+    for line in text.splitlines():
+        parts = line.split()
+        if "lladdr" not in parts:
+            continue
+        i = parts.index("lladdr")
+        if i == 0 or i + 1 >= len(parts):
+            continue
+        ip = parts[0]
+        mac = norm_mac(parts[i + 1])
+        if mac == "00:00:00:00:00:00":
+            continue
+        entries.append((ip, mac))
+    return entries
+
+
+def _seed_neighbors(c, iface, gw=None):
+    """Carga la cache de vecinos (sin emitir). IPv6 solo enriquece por MAC."""
+    own = iface_ipv4(iface)
+    v4 = []
+    v6 = []
+    v4.extend(_parse_proc_arp(_read_proc_arp(iface), iface))
+    for cmd in (["ip", "-4", "neigh", "show", "dev", iface],
+                ["ip", "-6", "neigh", "show", "dev", iface]):
+        try:
+            rc, out, _ = util_run(cmd)
+        except Exception:
+            rc, out = 1, ""
+        if rc != 0:
+            continue
+        parsed = _parse_ip_neigh(out)
+        (v4 if cmd[1] == "-4" else v6).extend(parsed)
+    created = 0
+    seen = set()
+    for ip, mac in v4:
+        if ip in seen or ip == own or ip == "0.0.0.0":
+            continue
+        seen.add(ip)
+        _host(c, ip, mac)
+        v = vendor(mac)
+        _vendor(c, ip, v)
+        if gw and ip == gw:
+            role = "gateway"
+        elif cpe_hint(v):
+            role = "cpe"
+        else:
+            role = "host"
+        _role(c, ip, role, "neigh")
+        created += 1
+    enriched = 0
+    for _ip, mac in v6:
+        rows = c.execute("SELECT ip FROM hosts WHERE lower(mac)=?", (mac.lower(),)).fetchall()
+        for row in rows:
+            _vendor(c, row["ip"], vendor(mac))
+        enriched += len(rows)
+    c.commit()
+    return created, enriched
 
 
 def _host(c, ip, mac=None, name=None, os_hint=None, create=True, ev=None):
@@ -247,6 +332,9 @@ def start(cfg, stop, sink=None):
         print(f"[lan] gateway {gw}, escucha pasiva en {cfg.iface}")
     else:
         print(f"[lan] escucha pasiva en {cfg.iface} (sin gateway en la tabla de rutas)")
+    creados, enriquecidos = _seed_neighbors(c, cfg.iface, gw)
+    if creados or enriquecidos:
+        print(f"[lan] cache ARP/ND: {creados} nodos, {enriquecidos} MAC enriquecidas")
     sniffer = AsyncSniffer(iface=cfg.iface,
                            prn=lambda pkt: handle(c, pkt, gw, sink),
                            store=0, filter=FILTER)

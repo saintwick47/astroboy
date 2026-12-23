@@ -1,6 +1,6 @@
 # Archivo: sweep.py
 # Ruta: redosint/sweep.py
-"""Barrido pasivo de nodos (GHOST): inventario, roles y candidatos. No emite."""
+"""Barrido de nodos: pasivo por defecto; ARP scan activo con --active."""
 
 import contextlib
 import ipaddress
@@ -13,12 +13,16 @@ import time
 
 from . import capture, db, netguard, retention
 from .modules import creds, eapol, lan_passive, mschapv2, wifi_passive
-from .util import iface_exists, vendor
+from .util import (cpe_hint, format_network_context, gateway_of, iface_exists,
+                   network_context, norm_mac, run as util_run, vendor)
 
 log = logging.getLogger("redosint.sweep")
 
 DEFAULT_SECONDS = 900
 DEFAULT_INTERVAL = 10
+DEFAULT_ARP_TIMEOUT = 2.0
+DEFAULT_MAX_HOSTS = 1024
+DEFAULT_ARP_RATE = 1.0
 LIVE_ROWS = 8
 
 ROLE_SCORE = {"gateway": 20, "cpe": 15, "ap": 12, "nas": 6, "printer": 3,
@@ -109,6 +113,111 @@ def _provider_from_result(raw):
 
     walk(data)
     return " | ".join(dict.fromkeys(found))
+
+
+def _iface_net(iface):
+    """Prefijo IPv4 local, capado a /24 para no salir del segmento local."""
+    rc, out, err = util_run(["ip", "-4", "-o", "addr", "show", "dev", iface])
+    if rc != 0:
+        raise RuntimeError(f"no se pudo leer IPv4 de {iface}: {err or out}")
+    m = re.search(r"\binet (\d+\.\d+\.\d+\.\d+)/(\d+)", out)
+    if not m:
+        raise RuntimeError(f"{iface} no tiene IPv4 utilizable")
+    ip = ipaddress.ip_interface(f"{m.group(1)}/{m.group(2)}")
+    net = ip.network
+    if net.prefixlen < 24:
+        net = ipaddress.ip_interface(f"{ip.ip}/24").network
+    return net, str(ip.ip)
+
+
+def _scan_targets(net, own_ip, max_hosts, skip=()):
+    if int(max_hosts) < 1:
+        raise ValueError("max-hosts debe ser >= 1")
+    skip = {str(x) for x in skip if x}
+    targets = [str(h) for h in net.hosts()
+               if str(h) != str(own_ip) and str(h) != "0.0.0.0"
+               and str(h) not in skip]
+    return targets[:int(max_hosts)]
+
+
+def _arp_scan(cfg, c, profile, timeout, max_hosts, arp_rate=DEFAULT_ARP_RATE,
+              skip_gateway=True):
+    from scapy.layers.l2 import ARP, Ether
+    net, own = _iface_net(cfg.iface)
+    gw = gateway_of(cfg.iface)
+    targets = _scan_targets(net, own, max_hosts,
+                            skip=[gw] if skip_gateway and gw else ())
+    if not targets:
+        raise RuntimeError("no hay hosts para escanear en el prefijo")
+    if gw:
+        lan_passive._host(c, gw)
+        lan_passive._role(c, gw, "gateway", "route")
+    pkts = [Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=ip) for ip in targets]
+    scan_timeout = max(float(timeout),
+                       float(timeout) + len(pkts) / float(arp_rate))
+    answered, _unanswered = netguard.srp(
+        pkts, iface=cfg.iface, profile=profile, timeout=scan_timeout,
+        verbose=0, rate=arp_rate, jitter=0.5)
+    seen = set()
+    registered = 0
+    for _sent, recv in answered:
+        a = recv.getlayer(ARP) if hasattr(recv, "getlayer") else None
+        if a is None:
+            continue
+        ip = str(a.psrc)
+        mac = norm_mac(a.hwsrc)
+        if not ip or ip in seen:
+            continue
+        seen.add(ip)
+        v = vendor(mac)
+        lan_passive._host(c, ip, mac)
+        lan_passive._vendor(c, ip, v)
+        if gw and ip == gw:
+            role = "gateway"
+        elif cpe_hint(v):
+            role = "cpe"
+        else:
+            role = "host"
+        lan_passive._role(c, ip, role, "arp-scan")
+        registered += 1
+    c.commit()
+    return {"prefix": str(net), "emitted": len(pkts),
+            "answered": len(answered), "registered": registered}
+
+
+def _run_active(cfg, p, patterns, provider_rx, roles, enrich, timeout, max_hosts,
+                matches, providers, as_json=False, arp_rate=DEFAULT_ARP_RATE,
+                skip_gateway=True, mac_random=False):
+    c = db.conn(cfg.db)
+    meta = {"channels": cfg.channels, "mon": cfg.mon, "profile": p.value,
+            "vantage": "wire", "active": True, "timeout": float(timeout),
+            "max_hosts": int(max_hosts), "arp_rate": float(arp_rate),
+            "skip_gateway": bool(skip_gateway), "mac_random": bool(mac_random),
+            "match": list(matches), "provider": list(providers),
+            "roles": list(roles), "pcap": False}
+    run_id = db.start_run(c, "sweep", cfg.iface, json.dumps(meta),
+                          p.value, "wire")
+    try:
+        ctx = (netguard.session(p.value, "wire", cfg.iface, mac_random=True)
+               if mac_random and p.can_tx else contextlib.nullcontext())
+        with ctx:
+            result = _arp_scan(cfg, c, p.value, timeout, max_hosts,
+                               arp_rate=arp_rate, skip_gateway=skip_gateway)
+        meta.update(result)
+        c.execute("UPDATE runs SET meta=? WHERE id=?", (json.dumps(meta), run_id))
+        c.commit()
+        print(f"[sweep] perfil={p.value} vantage=wire iface={cfg.iface} active")
+        print(f"[sweep-active] prefijo={result['prefix']} "
+              f"emitidos={result['emitted']} respondieron={result['answered']} "
+              f"registrados={result['registered']}")
+        nodes = collect(c, patterns, provider_rx, roles, enrich)
+        candidates = [n for n in nodes if n["candidate"]]
+        print(f"\n[sweep] {len(nodes)} nodos, {len(candidates)} candidatos")
+        render_nodes(nodes, as_json)
+        return 0
+    finally:
+        db.end_run(c, run_id)
+        db.close(cfg.db)
 
 
 def collect(c, patterns=(), providers=(), roles=(), enrich=None):
@@ -243,7 +352,9 @@ def _live(c, cfg, patterns, providers, roles, enrich, stop, interval):
 
 
 def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
-        as_json=False, wifi_iface="wlan0", roles=(), interval=DEFAULT_INTERVAL):
+        as_json=False, wifi_iface="wlan0", roles=(), interval=DEFAULT_INTERVAL,
+        active=False, timeout=DEFAULT_ARP_TIMEOUT, max_hosts=DEFAULT_MAX_HOSTS,
+        arp_rate=DEFAULT_ARP_RATE, skip_gateway=True, mac_random=False):
     from .profile import Profile, validate
 
     vantage, _ = resolve_vantage(cfg, wifi_iface)
@@ -254,9 +365,30 @@ def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
     else:
         p, _ = validate(cfg.profile, vantage)
 
+    if vantage in ("wire", "both"):
+        try:
+            print(format_network_context(network_context(cfg.iface)))
+        except Exception as exc:
+            print(f"[red] no se pudo obtener contexto de {cfg.iface}: {exc}")
+    if active:
+        if vantage != "wire":
+            raise SystemExit("[error] sweep --active requiere --vantage-type wire "
+                             "y una --iface cableada")
+        if not p.can_tx:
+            raise SystemExit("[error] sweep --active emite ARP; usa --profile shadow u operator")
+        if int(max_hosts) < 1:
+            raise SystemExit("[error] --max-hosts debe ser >= 1")
+        if float(arp_rate) <= 0:
+            raise SystemExit("[error] --arp-rate debe ser > 0")
+
     patterns = [re.compile(m, re.I) for m in matches]
     provider_rx = [re.compile(p, re.I) for p in providers]
     enrich = _enricher(cfg, provider_rx)
+    if active:
+        return _run_active(cfg, p, patterns, provider_rx, roles, enrich,
+                           timeout, max_hosts, matches, providers, as_json,
+                           arp_rate=arp_rate, skip_gateway=skip_gateway,
+                           mac_random=mac_random)
 
     c = db.conn(cfg.db)
     meta = {"channels": cfg.channels, "mon": cfg.mon,

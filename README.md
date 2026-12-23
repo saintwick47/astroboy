@@ -23,7 +23,7 @@ Abre la ventana y desde ahí elegís qué hacer. No hace falta recordar subcoman
 |---|---|
 | `sniff-wifi` | Modo monitor: beacons, probe requests (PNL), identidades EAP. Cero paquetes emitidos. |
 | `sniff-lan`  | mDNS/LLMNR/NBNS/DHCP/SSDP/ARP/CDP: inventario de hosts sin escanear. |
-| `sweep`      | Barrido pasivo con auto (wire/air/both), 15 min por defecto: nodos rankeados y candidatos. |
+| `sweep`      | Barrido pasivo (wire/air/both) o ARP scan activo con `--active`; nodos rankeados y candidatos. |
 | `replay`     | Relee un pcap por los parsers EAPOL/MSCHAPv2; opcional `--ssid` para sembrar el BSSID. |
 | `evidence`   | Abre un frame de evidencia en Wireshark (`--creds/--wifi/--host`) o lo imprime con `--print` usando tshark. |
 | `export-evidence` | Empaqueta los pcaps de una corrida en ZIP con `manifest.json` y SHA256. |
@@ -134,6 +134,9 @@ export, crack, hosts, creds-list e informe. Las acciones que necesitan root usan
     sudo .venv/bin/python -m redosint sniff-all --iface wlan0 --mon mon0 --no-local-tx
 
     # barrido automático: elige LAN si no hay monitor, WiFi si hay radio
+    # contexto de red (sin escanear): IP/prefijo/red/gateway/tipo/seguridad
+    .venv/bin/python -m redosint red --iface enp6s0
+
     sudo .venv/bin/python -m redosint sweep --seconds 900
 
     # LAN sin WiFi: sniff-all sigue el vantage wire
@@ -143,6 +146,11 @@ export, crack, hosts, creds-list e informe. Las acciones que necesitan root usan
     # barrido LAN puro, sin monitor
     sudo .venv/bin/python -m redosint sweep --iface enp6s0 \
         --vantage-type wire --seconds 900
+
+    # ARP scan activo del prefijo local (emite; requiere SHADOW/OPERATOR)
+    sudo .venv/bin/python -m redosint sweep --active --vantage-type wire \
+      --iface enp6s0 --profile shadow --timeout 2 --max-hosts 1024 \
+      --arp-rate 1 --skip-gateway --mac-random
 
     # barrido pasivo 15 min, ambos vantages (wire eth0 + monitor mon0)
     sudo .venv/bin/python -m redosint sweep --iface eth0 --mon mon0 \
@@ -338,11 +346,11 @@ nueva, hacé backup del archivo.
 Cubren flags, migraciones (incluida la ventana de crash y concurrencia), dedupe,
 cifrado, NTLM Type 2/3, muestreo de prefijos, reporte, EAP, canal/frecuencia,
 probe response, mDNS/ARP, perfiles GHOST/SHADOW y construcción de paquetes
-LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 288 tests.
+LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 313 tests.
 
 ## OPSEC
 
-- `cpe` emite HTTP y prueba credenciales por defecto: solo con autorización,
+- `cpe` emite HTTP y por defecto NO prueba credenciales: `--defaults` es opt-in.
   perfil `shadow`/`operator` y objetivo privado/local. GHOST lo rechaza.
 
 - Modo monitor: no hay association ni auth.
@@ -377,6 +385,10 @@ LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 288 tests.
 ## Alcance de red
 
 - `sweep`/`sniff-lan` son pasivos: en un switch solo ven broadcast/multicast.
+- `red` y el inicio de `sweep` muestran interfaz, MAC, IPv4/IPv6, prefijo, gateway, alcance y seguridad de enlace.
+- `sweep`/`sniff-lan` son pasivos: en un switch solo ven broadcast/multicast.
+- `sweep --active` emite ARP sobre el prefijo local (capado a /24), requiere SHADOW/OPERATOR y no corre captura pasiva en paralelo. `--arp-rate` baja el ritmo, `--skip-gateway` omite el router y `--mac-random` cambia la MAC durante el scan.
+- `lan_passive` carga la caché de vecinos (ARP/ND) al arrancar, sin emitir; IPv6 link-local sólo enriquece por MAC, no crea filas IPv6.
 - Para nodos silenciosos en tu LAN hace falta espejo/SPAN o un escaneo activo
   autorizado, que no ejecuta GHOST.
 - No se escanea WAN/MAN ni redes de terceros: eso es reconocimiento activo y

@@ -41,6 +41,28 @@ class TestNetguardTx(unittest.TestCase):
             netguard.tx(object(), iface="wlan0", profile="operator")
         self.assertEqual(sendp.call_count, 1)
 
+    def test_srp_ghost_no_emite(self):
+        with self.assertRaises(netguard.GhostViolation):
+            netguard.srp(object(), iface="eth0", profile="ghost")
+
+    def test_srp_shadow_emite(self):
+        with mock.patch("scapy.all.srp") as srp:
+            netguard.srp(object(), iface="eth0", profile="shadow",
+                         timeout=1, verbose=0)
+        srp.assert_called_once()
+        self.assertEqual(srp.call_args.kwargs["iface"], "eth0")
+        self.assertEqual(srp.call_args.kwargs["timeout"], 1)
+
+    def test_srp_rate_espacia_envios(self):
+        with mock.patch("scapy.all.srp") as srp, \
+             mock.patch("redosint.netguard.time.sleep") as sleep:
+            netguard.srp([object(), object()], iface="eth0", profile="shadow",
+                         rate=2, jitter=0)
+            packets = list(srp.call_args.args[0])
+        self.assertEqual(len(packets), 2)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertTrue(all(call.args[0] == 0.5 for call in sleep.call_args_list))
+
 
 class TestSession(unittest.TestCase):
     def setUp(self):
@@ -190,6 +212,50 @@ class TestSession(unittest.TestCase):
         cmds = [" ".join(c.args[0]) for c in run.call_args_list]
         self.assertTrue(any("set type managed" in c for c in cmds))
         clear.assert_called_once()
+
+    @mock.patch("redosint.netguard._run", return_value=(1, "", "fallo"))
+    def test_restore_state_avisa_rc_fallido(self, run):
+        state = {"iface": "wlan0", "mac": "aa:bb:cc:dd:ee:ff",
+                 "txpower": None, "wpa": [], "applied": True}
+        with self.assertLogs("redosint.netguard", "WARNING") as logs:
+            netguard._restore_state(state)
+        self.assertTrue(any("address" in m for m in logs.output))
+
+    @mock.patch("redosint.netguard.os.geteuid", return_value=0)
+    @mock.patch("redosint.netguard._capture_state",
+                side_effect=netguard.GhostDegraded("sin mac"))
+    @mock.patch("redosint.netguard._run", return_value=(0, "", ""))
+    def test_capture_state_fallido_limpia_monitor(self, run, _cap, _uid):
+        mock.patch("redosint.util.monitor_state", return_value={
+            "modo": "convertida", "iface": "wlan0", "mon": None,
+            "tipo_original": "managed"}).start()
+        tipos = iter(["monitor", "managed"])
+        mock.patch("redosint.util.monitor_tipo",
+                   side_effect=lambda _i: next(tipos)).start()
+        clear = mock.patch("redosint.util.clear_monitor_state").start()
+        with self.assertRaises(netguard.GhostDegraded):
+            with netguard.session("ghost", "air", "wlan0"):
+                pass
+        clear.assert_called_once()
+
+    @mock.patch("redosint.netguard.os.geteuid", return_value=0)
+    @mock.patch("redosint.netguard._iface_mac", return_value="aa:bb:cc:dd:ee:ff")
+    @mock.patch("redosint.netguard._run", return_value=(0, "", ""))
+    def test_wire_shadow_mac_random_restaura(self, run, _mac, _uid):
+        with netguard.session("shadow", "wire", "eth0", mac_random=True):
+            pass
+        cmds = [" ".join(c.args[0]) for c in run.call_args_list]
+        self.assertTrue(any("address 02:00:" in c for c in cmds))
+        self.assertTrue(any("address aa:bb:cc:dd:ee:ff" in c for c in cmds))
+        self.assertFalse(any("txpower" in c or "systemctl" in c for c in cmds))
+
+    @mock.patch("redosint.netguard.os.geteuid", return_value=0)
+    @mock.patch("redosint.netguard._iface_mac", return_value="aa:bb:cc:dd:ee:ff")
+    @mock.patch("redosint.netguard._run", return_value=(0, "", ""))
+    def test_wire_shadow_sin_flag_no_toca(self, run, _mac, _uid):
+        with netguard.session("shadow", "wire", "eth0") as state:
+            self.assertIsNone(state)
+        self.assertEqual(run.call_count, 0)
 
     @mock.patch("redosint.netguard.os.geteuid", return_value=0)
     def test_wire_no_toca_radio(self, _uid):

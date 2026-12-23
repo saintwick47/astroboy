@@ -204,6 +204,82 @@ def iface_ipv4(iface):
     return m.group(1) if m else None
 
 
+def _read_sys(iface, name, default=None):
+    try:
+        with open(os.path.join("/sys/class/net", iface, name),
+                  encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return default
+
+
+def network_context(iface):
+    """Contexto local de una interfaz; solo lectura, sin emitir."""
+    if not iface:
+        return None
+    mac = iface_mac(iface)
+    state = _read_sys(iface, "operstate")
+    if state is None and not mac:
+        return None
+    wireless = os.path.isdir(os.path.join("/sys/class/net", iface, "wireless"))
+    if iface == "lo":
+        kind = "loopback"
+    elif wireless:
+        kind = "wifi"
+    else:
+        kind = "cableada"
+
+    def addrs(flag):
+        rc, out, _ = run(["ip", flag, "-o", "addr", "show", "dev", iface])
+        if rc != 0:
+            return []
+        key = "inet " if flag == "-4" else "inet6 "
+        return re.findall(rf"{re.escape(key)}([^\s]+)", out)
+
+    v4 = addrs("-4")
+    v6 = addrs("-6")
+    gateway = gateway_of(iface)
+    scope = "desconocido"
+    network = None
+    if v4:
+        try:
+            ipi = ipaddress.ip_interface(v4[0])
+            network = str(ipi.network)
+            if ipi.ip.is_private:
+                scope = "privada (RFC1918)"
+            elif ipi.ip.is_global:
+                scope = "pública"
+            else:
+                scope = "especial"
+        except ValueError:
+            pass
+    if kind == "cableada":
+        security = "cableado: sin cifrado L2; 802.1X/port-security no inferible sin tráfico"
+    elif kind == "wifi":
+        security = "WiFi: WEP/WPA/WPA2-3/abierta se clasifica con beacons (ver bssid)"
+    else:
+        security = "loopback: sin red externa"
+    return {
+        "iface": iface, "kind": kind, "mac": mac, "state": state,
+        "mtu": _read_sys(iface, "mtu"), "ipv4": v4, "ipv6": v6,
+        "network": network, "gateway": gateway, "scope": scope,
+        "wireless": wireless, "security": security,
+    }
+
+
+def format_network_context(ctx):
+    if not ctx:
+        return "[red] sin contexto de red disponible"
+    lines = [f"[red] interfaz={ctx['iface']} tipo={ctx['kind']} "
+             f"estado={ctx['state'] or '?'} mac={ctx['mac'] or '?'}",
+             f"[red] ipv4={', '.join(ctx['ipv4']) or '-'} "
+             f"ipv6={', '.join(ctx['ipv6']) or '-'} "
+             f"red={ctx['network'] or '-'} gateway={ctx['gateway'] or '-'} "
+             f"alcance={ctx['scope']}",
+             f"[red] mtu={ctx['mtu'] or '?'} seguridad={ctx['security']}"]
+    return "\n".join(lines)
+
+
 def _run_dir():
     """Directorio de estado de runtime, 0700. REDOSINT_RUN_DIR lo overridea."""
     override = os.environ.get("REDOSINT_RUN_DIR")

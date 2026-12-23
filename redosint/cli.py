@@ -160,7 +160,8 @@ def build_parser():
     s.add_argument("--db")
     s.add_argument("--host")
     s.add_argument("--profile", choices=("ghost", "shadow", "operator"), default=None)
-    s.add_argument("--no-defaults", action="store_true")
+    s.add_argument("--defaults", action=argparse.BooleanOptionalAction, default=False,
+                   help="probar credenciales por defecto (default: no)")
 
     s = sub.add_parser("replay")
     s.add_argument("--pcap", required=True)
@@ -184,11 +185,15 @@ def build_parser():
     s = sub.add_parser("status")
     s.add_argument("--db")
 
+    s = sub.add_parser("red", help="muestra IP/prefijo/red/gateway/tipo/seguridad")
+    s.add_argument("--iface", help="interfaz a describir (default: cfg.iface)")
+    s.add_argument("--json", action="store_true")
+
     s = sub.add_parser("selftest")
     s.add_argument("--iface", required=True)
     s.add_argument("--seconds", type=int, default=10)
 
-    s = sub.add_parser("sweep", help="barrido pasivo de nodos (GHOST)")
+    s = sub.add_parser("sweep", help="barrido de nodos (pasivo; --active hace ARP scan)")
     s.add_argument("--iface", help="interfaz cableada/SPAN")
     s.add_argument("--mon", help="interfaz monitor")
     s.add_argument("--wifi-iface", default="wlan0",
@@ -201,6 +206,18 @@ def build_parser():
     s.add_argument("--seconds", type=int, default=900)
     s.add_argument("--interval", type=int, default=10,
                    help="segundos entre volcados parciales")
+    s.add_argument("--active", action="store_true",
+                   help="ARP scan activo del prefijo local; exige SHADOW/OPERATOR")
+    s.add_argument("--timeout", type=float, default=2.0,
+                   help="timeout del ARP scan en segundos (default 2)")
+    s.add_argument("--max-hosts", type=int, default=1024,
+                   help="máximo de hosts ARP a sondear (default 1024)")
+    s.add_argument("--arp-rate", type=float, default=1.0,
+                   help="ARP por segundo en modo activo (default 1)")
+    s.add_argument("--skip-gateway", action=argparse.BooleanOptionalAction,
+                   default=True, help="no sondear el gateway por ARP (default)")
+    s.add_argument("--mac-random", action="store_true",
+                   help="MAC aleatoria durante el ARP scan SHADOW")
     s.add_argument("--role", action="append", default=[],
                    help="filtra por rol (repetible)")
     s.add_argument("--match", action="append", default=[],
@@ -562,6 +579,15 @@ def _main(argv=None):
             raise SystemExit("[selftest] fallo: revisa monitor/radiotap/emision")
         return
 
+    if a.cmd == "red":
+        from .util import format_network_context, network_context
+        ctx = network_context(a.iface or cfg.iface)
+        if a.json:
+            print(json.dumps(ctx, ensure_ascii=False, indent=2, default=str))
+        else:
+            print(format_network_context(ctx))
+        return
+
     if a.cmd == "status":
         c = db.conn(cfg.db)
         for t, n in db.counts(c).items():
@@ -637,7 +663,7 @@ def _main(argv=None):
 
     if a.cmd == "cpe":
         from .modules import cpe
-        return cpe.run(cfg, host=a.host, try_defaults=not a.no_defaults)
+        return cpe.run(cfg, host=a.host, try_defaults=a.defaults)
 
     if a.cmd == "replay":
         from . import replay
@@ -688,7 +714,10 @@ def _main(argv=None):
         return sweep.run(cfg, seconds=a.seconds, matches=a.match,
                          providers=a.provider, as_json=a.json,
                          wifi_iface=a.wifi_iface, roles=a.role,
-                         interval=max(2, a.interval))
+                         interval=max(2, a.interval), active=a.active,
+                         timeout=a.timeout, max_hosts=a.max_hosts,
+                         arp_rate=a.arp_rate, skip_gateway=a.skip_gateway,
+                         mac_random=a.mac_random)
 
     if a.cmd == "sector":
         from .modules import sector

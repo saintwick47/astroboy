@@ -15,6 +15,7 @@ import re
 import signal
 import subprocess
 import threading
+import time
 
 from . import util
 from .profile import Profile, validate
@@ -55,6 +56,33 @@ def tx(pkt, iface=None, profile="ghost", l2=True, verbose=0):
     return send(pkt, iface=iface, verbose=verbose)
 
 
+def srp(pkt, iface=None, profile="ghost", timeout=2, verbose=0,
+        rate=None, jitter=0.0):
+    """Emision L2 controlada para ARP scan. Respeta el gate de perfil."""
+    p = Profile.parse(profile)
+    if not p.can_tx:
+        raise GhostViolation(f"perfil {p.value}: emision prohibida")
+    from scapy.all import srp as _srp
+    if rate is None:
+        return _srp(pkt, iface=iface, timeout=timeout, verbose=verbose)
+    rate = float(rate)
+    if rate <= 0:
+        raise ValueError("rate debe ser > 0")
+    packets = list(pkt) if isinstance(pkt, (list, tuple)) else [pkt]
+    interval = 1.0 / rate
+    jitter = max(0.0, float(jitter))
+
+    def paced():
+        for packet in packets:
+            delay = interval
+            if jitter:
+                delay *= random.uniform(1.0 - jitter, 1.0 + jitter)
+            time.sleep(delay)
+            yield packet
+
+    return _srp(paced(), iface=iface, timeout=timeout, verbose=verbose)
+
+
 def _run(cmd, check=True):
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
@@ -93,6 +121,23 @@ def _wpa_units(iface):
     return units
 
 
+def _capture_wire_state(iface):
+    mac = _iface_mac(iface)
+    if not mac:
+        raise GhostDegraded(f"no se pudo leer la MAC de {iface}")
+    return {"iface": iface, "mac": mac, "txpower": None, "wpa": [],
+            "applied": False, "wire": True}
+
+
+def _apply_wire_state(state):
+    iface = state["iface"]
+    new_mac = "02:00:00:%02x:%02x:%02x" % tuple(random.randrange(256) for _ in range(3))
+    state["applied"] = True
+    _run(["ip", "link", "set", "dev", iface, "down"])
+    _run(["ip", "link", "set", "dev", iface, "address", new_mac])
+    _run(["ip", "link", "set", "dev", iface, "up"])
+
+
 def _capture_state(iface):
     mac = _iface_mac(iface)
     if not mac:
@@ -117,24 +162,38 @@ def _apply_state(state):
         _run(["systemctl", "stop", unit])
 
 
+def _restore_cmd(cmd):
+    try:
+        rc, _out, err = _run(cmd, check=False)
+    except Exception:
+        log.warning("restauracion GHOST fallo: %s", " ".join(cmd), exc_info=True)
+        return
+    if rc != 0:
+        log.warning("restauracion GHOST fallo: %s (%s)",
+                    " ".join(cmd), (err or "").strip() or rc)
+
+
 def _restore_state(state):
     if not state.get("applied"):
         return
     iface = state["iface"]
-    try:
-        _run(["ip", "link", "set", "dev", iface, "down"], check=False)
-        _run(["ip", "link", "set", "dev", iface, "address", state["mac"]], check=False)
-        _run(["ip", "link", "set", "dev", iface, "up"], check=False)
-        original_tp = state.get("txpower")
-        if original_tp:
-            _run(["iw", "dev", iface, "set", "txpower", "fixed",
-                  str(int(float(original_tp) * 100))], check=False)
-        else:
-            _run(["iw", "dev", iface, "set", "txpower", "auto"], check=False)
-        for unit in state["wpa"]:
-            _run(["systemctl", "start", unit], check=False)
-    except Exception:
-        log.debug("restauracion GHOST incompleta", exc_info=True)
+    if state.get("wire"):
+        _restore_cmd(["ip", "link", "set", "dev", iface, "down"])
+        _restore_cmd(["ip", "link", "set", "dev", iface, "address", state["mac"]])
+        _restore_cmd(["ip", "link", "set", "dev", iface, "up"])
+        state["applied"] = False
+        return
+    _restore_cmd(["ip", "link", "set", "dev", iface, "down"])
+    _restore_cmd(["ip", "link", "set", "dev", iface, "address", state["mac"]])
+    _restore_cmd(["ip", "link", "set", "dev", iface, "up"])
+    original_tp = state.get("txpower")
+    if original_tp:
+        _restore_cmd(["iw", "dev", iface, "set", "txpower", "fixed",
+                      str(int(float(original_tp) * 100))])
+    else:
+        _restore_cmd(["iw", "dev", iface, "set", "txpower", "auto"])
+    for unit in state["wpa"]:
+        _restore_cmd(["systemctl", "start", unit])
     state["applied"] = False
 
 
@@ -218,16 +277,18 @@ def _restore_monitor_state(iface, mon):
 
 
 @contextlib.contextmanager
-def session(profile, vantage, iface, mon=None):
+def session(profile, vantage, iface, mon=None, mac_random=False):
     """Sesion GHOST: MAC aleatoria, txpower bajo y wpa_supplicant abajo en air.
 
-    Se restaura en salida normal, excepcion, atexit y SIGINT/SIGTERM. Si falla
-    MAC, wpa_supplicant o el cambio de tipo, se lanza GhostDegraded y el
-    llamador debe marcar la corrida como ghost-degraded (no como GHOST). El
+    GHOST air protege MAC/wpa/txpower; SHADOW wire con mac_random solo cambia
+    la MAC. Se restaura en salida normal, excepcion, atexit y SIGINT/SIGTERM.
+    Si falla MAC, wpa_supplicant o el cambio de tipo, se lanza GhostDegraded y
+    el llamador debe marcar la corrida como ghost-degraded (no como GHOST). El
     txpower fijo es best-effort: si el driver no lo soporta, solo se avisa.
     """
     p, v = validate(profile, vantage)
-    if p != Profile.GHOST or v != "air":
+    wire_mac = v == "wire" and p.can_tx and bool(mac_random)
+    if not ((p == Profile.GHOST and v == "air") or wire_mac):
         yield None
         return
     if os.geteuid() != 0:
@@ -247,21 +308,24 @@ def session(profile, vantage, iface, mon=None):
     state = None
     saved_handlers = None
     try:
-        state = _capture_state(iface)
+        state = _capture_wire_state(iface) if v == "wire" else _capture_state(iface)
         with _guardian.lock:
             _guardian.stack.append(state)
             if not _guardian.atexit_registered:
                 atexit.register(_restore_all)
                 _guardian.atexit_registered = True
         saved_handlers = _install_handlers()
-        _apply_state(state)
+        if v == "wire":
+            _apply_wire_state(state)
+        else:
+            _apply_state(state)
         yield state
     finally:
+        try:
+            _restore_monitor_state(iface, mon)
+        except Exception:
+            log.warning("restauracion de modo monitor fallo", exc_info=True)
         if state is not None:
-            try:
-                _restore_monitor_state(iface, mon)
-            except Exception:
-                log.warning("restauracion de modo monitor fallo", exc_info=True)
             _restore_state(state)
             with _guardian.lock:
                 try:

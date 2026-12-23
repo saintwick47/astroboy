@@ -7,6 +7,7 @@ Emite GET/POST contra el panel del equipo. NO es GHOST.
 
 import ipaddress
 import logging
+import random
 import re
 import warnings
 
@@ -14,6 +15,7 @@ import requests
 from requests.packages.urllib3.exceptions import InsecureRequestWarning
 
 from .. import db
+from ..config import UA_POOL
 from ..profile import Profile
 from .creds import _save
 
@@ -21,9 +23,8 @@ from .creds import _save
 warnings.filterwarnings("ignore", category=InsecureRequestWarning)
 log = logging.getLogger("redosint.cpe")
 
-UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"
-PATHS = ("/", "/login.html", "/login.asp", "/cgi-bin/luci", "/admin.html",
-         "/index.asp", "/cgi-bin/webproc")
+TIMEOUT = 2
+PATHS = ("/",)
 TITLE_RE = re.compile(r"<title[^>]*>(.{0,120}?)</title>", re.I | re.S)
 ERROR_RE = re.compile(r"invalid|incorrect|wrong|error|fall[oó]|denied|"
                       r"usuario o contrase|password incorrect", re.I)
@@ -40,14 +41,14 @@ DEFAULTS = (
 
 def _session():
     s = requests.Session()
-    s.headers["User-Agent"] = UA
+    s.headers["User-Agent"] = random.choice(UA_POOL)
     s.max_redirects = 4
     return s
 
 
 def _get(s, url):
     try:
-        return s.get(url, timeout=5, verify=False, allow_redirects=True)
+        return s.get(url, timeout=TIMEOUT, verify=False, allow_redirects=True)
     except requests.RequestException as exc:
         log.debug("GET %s fallo: %s", url, exc)
         return None
@@ -62,7 +63,7 @@ def _post(s, url, user, pw):
     )
     for data in payloads:
         try:
-            return s.post(url, data=data, timeout=5, verify=False,
+            return s.post(url, data=data, timeout=TIMEOUT, verify=False,
                           allow_redirects=False)
         except requests.RequestException as exc:
             log.debug("POST %s fallo: %s", url, exc)
@@ -111,7 +112,7 @@ def _local_ip(value):
     return addr.is_private or addr.is_loopback or addr.is_link_local
 
 
-def run(cfg, host=None, try_defaults=True):
+def run(cfg, host=None, try_defaults=False):
     profile = Profile.parse(cfg.profile)
     if not profile.can_tx:
         raise SystemExit("[error] cpe emite HTTP; usa --profile shadow u operator")
