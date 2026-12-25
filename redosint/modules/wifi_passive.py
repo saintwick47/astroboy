@@ -5,8 +5,15 @@ import sys
 import threading
 
 from scapy.all import AsyncSniffer
-from scapy.layers.dot11 import (Dot11, Dot11AssoReq, Dot11Beacon, Dot11Elt,
-                                Dot11ProbeReq, Dot11ProbeResp, RadioTap)
+from scapy.layers.dot11 import (
+    Dot11,
+    Dot11AssoReq,
+    Dot11Beacon,
+    Dot11Elt,
+    Dot11ProbeReq,
+    Dot11ProbeResp,
+    RadioTap,
+)
 from scapy.layers.eap import EAP, EAPOL
 
 from .. import db
@@ -181,7 +188,9 @@ def handle(c, pkt, sink=None):
 
 def start(cfg, stop, sink=None):
     c = db.conn(cfg.db, "wifi")
-    prn = lambda pkt: handle(c, pkt, sink)
+
+    def prn(pkt):
+        return handle(c, pkt, sink)
     if cfg.mon and sys.platform != "linux":
         sniffer = AsyncSniffer(iface=cfg.mon, prn=prn, store=0, monitor=True)
     else:

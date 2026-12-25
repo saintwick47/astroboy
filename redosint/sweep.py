@@ -13,8 +13,8 @@ import time
 
 from . import capture, db, netguard, retention
 from .modules import creds, eapol, lan_passive, mschapv2, wifi_passive
-from .util import (cpe_hint, format_network_context, gateway_of, iface_exists,
-                   network_context, norm_mac, run as util_run, vendor)
+from .util import cpe_hint, format_network_context, gateway_of, iface_exists, network_context, norm_mac, vendor
+from .util import run as util_run
 
 log = logging.getLogger("redosint.sweep")
 
@@ -355,7 +355,7 @@ def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
         as_json=False, wifi_iface="wlan0", roles=(), interval=DEFAULT_INTERVAL,
         active=False, timeout=DEFAULT_ARP_TIMEOUT, max_hosts=DEFAULT_MAX_HOSTS,
         arp_rate=DEFAULT_ARP_RATE, skip_gateway=True, mac_random=False):
-    from .profile import Profile, validate
+    from .profile import validate
 
     vantage, _ = resolve_vantage(cfg, wifi_iface)
     if vantage not in ("air", "wire", "both"):

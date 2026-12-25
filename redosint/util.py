@@ -1,5 +1,6 @@
 # Archivo: util.py
 # Ruta: redosint/util.py
+import contextlib
 import ipaddress
 import json
 import logging
@@ -11,16 +12,15 @@ import shutil
 import subprocess
 import tempfile
 import time
-
 from pathlib import Path
-
-log = logging.getLogger("redosint.util")
 
 from .config import BASE
 
+log = logging.getLogger("redosint.util")
+
 MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
 
-_vendor_cache = {}
+_vendor_cache: dict[str, str] = {}
 
 # Roles de host, de menor a mayor peso. El indice da la precedencia.
 ROLE_ORDER = ("unknown", "host", "iot", "printer", "nas", "cpe", "gateway")
@@ -447,6 +447,19 @@ def load_json(p, default=None):
 
 
 def save_json(p, obj):
+    """Escritura atomica: tmp + fsync + os.replace, nunca deja el archivo a medio escribir.
+
+    Si falla antes del replace, borra el .tmp huerfano en vez de dejarlo tirado.
+    """
     os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
-    with open(p, "w") as f:
-        json.dump(obj, f, indent=2, ensure_ascii=False)
+    tmp = f"{p}.tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(obj, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise

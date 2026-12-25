@@ -30,13 +30,13 @@ class Cfg:
     dwell_max: float = 0.90
     channels: list = field(default_factory=lambda: list(range(1, 14)))
     radius_km: float = 15.0
-    lat: float = None
-    lon: float = None
+    lat: float | None = None
+    lon: float | None = None
     name: str = ""
-    domain: str = None
+    domain: str | None = None
     max_hosts_prefix: int = 32
     rate_rps: float = 0.7
-    run_id: int = None
+    run_id: int | None = None
     ua_pool: tuple = UA_POOL
     # Evidencia en pcap (Fase 2). Rotacion por tamano y por tiempo.
     pcap: bool = True

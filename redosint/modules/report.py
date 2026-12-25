@@ -143,7 +143,7 @@ def run(cfg, show_secrets=False, sign=False):
                     css = f' class="{SEV_CLASS.get(str(v).lower(), "muted")}"'
                 if role_col and k == role_col:
                     css = f' class="{ROLE_CLASS.get(str(v).lower(), "")}"'
-                cells.append(f"<td{css}>{html.escape("" if v is None else str(v))}</td>")
+                cells.append(f"<td{css}>{html.escape('' if v is None else str(v))}</td>")
             out.append("<tr>" + "".join(cells) + "</tr>")
         return "".join(out) + "</table>"
 

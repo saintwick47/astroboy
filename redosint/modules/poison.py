@@ -3,11 +3,10 @@
 import logging
 import threading
 
-from scapy.all import AsyncSniffer, Ether, IP, UDP
+from scapy.all import IP, UDP, AsyncSniffer, Ether
 from scapy.layers.dns import DNSRR
 from scapy.layers.llmnr import LLMNRQuery, LLMNRResponse
-from scapy.layers.netbios import (NBNSHeader, NBNSQueryRequest,
-                                  NBNSQueryResponse, NBNS_ADD_ENTRY)
+from scapy.layers.netbios import NBNS_ADD_ENTRY, NBNSHeader, NBNSQueryRequest, NBNSQueryResponse
 
 from .. import netguard
 from ..util import iface_ipv4, iface_mac, jitter

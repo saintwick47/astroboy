@@ -23,3 +23,29 @@ redosint = "redosint.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["redosint*"]
+
+[tool.ruff]
+line-length = 112
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP"]
+ignore = [
+    "UP042",  # StrEnum requiere 3.11+; el proyecto soporta 3.10
+    "UP031",  # %02x en MACs es mas claro que .format() y el autofix es unsafe
+]
+
+[tool.ruff.lint.per-file-ignores]
+# DDL de schema en un solo CREATE TABLE por linea: cortarlo a 112 cols lo haria
+# mas dificil de leer, no mas correcto.
+"redosint/db.py" = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+# scapy no trae stubs completos: sus atributos dinamicos (Ether, IP, EAPOL...)
+# disparan attr-defined aunque existan en runtime. No se gatea CI en esto.
+module = "scapy.*"
+follow_imports = "skip"

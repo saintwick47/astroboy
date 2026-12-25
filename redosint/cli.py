@@ -3,8 +3,8 @@
 import argparse
 import contextlib
 import getpass
-import logging
 import json
+import logging
 import os
 import signal
 import sys

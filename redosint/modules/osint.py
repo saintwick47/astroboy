@@ -1,7 +1,6 @@
 # Archivo: osint.py
 # Ruta: redosint/modules/osint.py
 import ipaddress
-import json
 import logging
 import random
 import time
@@ -14,7 +13,7 @@ from ..config import UA_POOL
 log = logging.getLogger("redosint.osint")
 
 _last = [0.0]
-_prefix_cache = {}
+_prefix_cache: dict[object, tuple[list, float]] = {}
 _PREFIX_TTL = 3600
 
 

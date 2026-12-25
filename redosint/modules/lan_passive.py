@@ -13,8 +13,8 @@ from scapy.layers.l2 import ARP, Ether
 from scapy.layers.netbios import NBNSQueryRequest
 
 from .. import db
-from ..util import (ROLE_PREC, cpe_hint, gateway_of, iface_ipv4, ip_is_noise,
-                    norm_mac, run as util_run, ts, vendor)
+from ..util import ROLE_PREC, cpe_hint, gateway_of, iface_ipv4, ip_is_noise, norm_mac, ts, vendor
+from ..util import run as util_run
 
 log = logging.getLogger("redosint.lan")
 
@@ -231,7 +231,6 @@ def _mdns(c, pkt, ev=None):
             continue
         val = _txt(rr.rdata)
         name = _txt(rr.rrname).rstrip(".")
-        low = name.lower()
         if rr.type in (1, 28):
             _host(c, val, None, name, None, ev=ev)
             if cpe_hint(name):
