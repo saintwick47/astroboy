@@ -5,6 +5,7 @@ import io
 import ipaddress
 import os
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -55,7 +56,7 @@ class TestActiveSweep(unittest.TestCase):
         self.addCleanup(db.close, path)
         with self.assertRaises(SystemExit) as cm:
             sweep.run(cfg, active=True)
-        self.assertIn("shadow", str(cm.exception))
+        self.assertIn("ghost-arp", str(cm.exception))
         self.assertFalse(os.path.exists(path))
 
     def test_activo_registra_respuestas_y_gateway(self):
@@ -81,9 +82,8 @@ class TestActiveSweep(unittest.TestCase):
              mock.patch("redosint.sweep.creds.start") as creds, \
              contextlib.redirect_stdout(out):
             sweep.run(cfg, active=True, timeout=1, max_hosts=20)
-        srp.assert_called_once()
-        self.assertEqual(srp.call_args.kwargs["rate"], 1.0)
-        self.assertIn("jitter", srp.call_args.kwargs)
+        self.assertEqual(srp.call_count, 4)
+        self.assertTrue(all(len(call.args[0]) <= 5 for call in srp.call_args_list))
         passive.assert_not_called()
         creds.assert_not_called()
         c = db.conn(path)
@@ -93,6 +93,7 @@ class TestActiveSweep(unittest.TestCase):
         self.assertEqual(rows[host]["role"], "host")
         self.assertIn("prefijo=192.168.1.0/24", out.getvalue())
         self.assertIn("emitidos=20", out.getvalue())
+        self.assertIn("emision: arp", out.getvalue())
         db.close(path)
 
     def test_activo_mac_random_usa_session(self):
@@ -112,6 +113,67 @@ class TestActiveSweep(unittest.TestCase):
                       mac_random=True, skip_gateway=False)
         sess.assert_called_once_with("shadow", "wire", "enp6s0", mac_random=True)
         self.assertTrue(srp.called)
+
+    def test_activo_rate_cero_es_burst(self):
+        cfg, path = self._cfg("ghost-arp")
+        self.addCleanup(db.close, path)
+        out = io.StringIO()
+        with mock.patch("redosint.sweep._iface_net",
+                        return_value=(ipaddress.ip_network("192.168.1.0/24"),
+                                      "192.168.1.10")), \
+             mock.patch("redosint.sweep.gateway_of", return_value=None), \
+             mock.patch("redosint.sweep.netguard.srp",
+                        return_value=([], [])) as srp, \
+             mock.patch("redosint.sweep.time.sleep") as sleep, \
+             contextlib.redirect_stdout(out):
+            sweep.run(cfg, active=True, timeout=1, max_hosts=6, arp_rate=0)
+        srp.assert_called_once()
+        self.assertEqual(sleep.call_count, 0)
+        self.assertIn("emision: burst", out.getvalue())
+
+    def test_include_gateway_lo_sondea(self):
+        cfg, path = self._cfg("ghost-arp")
+        self.addCleanup(db.close, path)
+        with mock.patch("redosint.sweep._iface_net",
+                        return_value=(ipaddress.ip_network("192.168.1.0/24"),
+                                      "192.168.1.10")), \
+             mock.patch("redosint.sweep.gateway_of", return_value="192.168.1.1"), \
+             mock.patch("redosint.sweep.netguard.srp",
+                        return_value=([], [])) as srp, \
+             mock.patch("redosint.sweep.time.sleep"):
+            sweep.run(cfg, active=True, timeout=1, max_hosts=2,
+                      skip_gateway=False)
+        self.assertEqual({str(p[ARP].pdst) for p in srp.call_args.args[0]},
+                         {"192.168.1.1", "192.168.1.2"})
+
+    @mock.patch("redosint.sweep.netguard.srp")
+    @mock.patch("redosint.sweep.gateway_of", return_value=None)
+    @mock.patch("redosint.sweep._scan_targets",
+                return_value=[f"192.168.1.{i}" for i in range(10, 20)])
+    @mock.patch("redosint.sweep._iface_net",
+                return_value=(ipaddress.ip_network("192.168.1.0/24"), "192.168.1.50"))
+    def test_rate_espacia_el_scan(self, _iface, _targets, _gw, srp):
+        def fake(pkts, **kw):
+            time.sleep(kw.get("timeout", 0))
+            return [], []
+        srp.side_effect = fake
+        cfg, path = self._cfg("shadow")
+        self.addCleanup(db.close, path)
+        t0 = time.monotonic()
+        sweep._arp_scan(cfg, db.conn(cfg.db), "shadow", 2.0, 10, arp_rate=2)
+        self.assertGreaterEqual(time.monotonic() - t0, 3.0)
+        self.assertEqual(srp.call_count, 5)
+
+    @mock.patch("redosint.sweep.netguard.srp", return_value=([], []))
+    @mock.patch("redosint.sweep.gateway_of", return_value=None)
+    @mock.patch("redosint.sweep._scan_targets", return_value=["192.168.1.10"])
+    @mock.patch("redosint.sweep._iface_net",
+                return_value=(ipaddress.ip_network("192.168.1.0/24"), "192.168.1.50"))
+    def test_timeout_nunca_bajo_0375(self, _iface, _targets, _gw, srp):
+        cfg, path = self._cfg("shadow")
+        self.addCleanup(db.close, path)
+        sweep._arp_scan(cfg, db.conn(cfg.db), "shadow", 0.01, 1, arp_rate=20)
+        self.assertGreaterEqual(srp.call_args.kwargs["timeout"], 0.37)
 
     def test_activo_no_inicia_captura_pasiva(self):
         cfg, path = self._cfg("shadow")

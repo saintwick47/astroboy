@@ -106,29 +106,32 @@ Log: `logs/redosint.log`; en la ventana, **Ver log**.
 
 ## 6. ARP scan activo (sólo terminal)
 
-Requiere SHADOW/OPERATOR, root y autorización. **Es detectable.**
+Requiere root y autorización; es detectable. Si se omite `--profile`, usa
+`ghost-arp` (sólo ARP/ND). `--profile ghost` explícito se rechaza.
 
 ```bash
 sudo .venv/bin/python -m redosint sweep \
   --active --vantage-type wire --iface enp6s0 \
-  --profile shadow \
-  --arp-rate 1 --skip-gateway --mac-random \
+  --arp-rate 5 --skip-gateway --mac-random \
   --max-hosts 1024 --timeout 2
 ```
 
-- `--arp-rate`: ARP por segundo (default 1) con jitter; no ráfaga.
-- `--skip-gateway`: no sondea el gateway; lo marca por ruta.
+- `--arp-rate`: ARP por segundo (default 5) en tandas con jitter del 50%; `0` = burst.
+- `--skip-gateway`: no sondea el gateway (default); `--include-gateway` lo incluye.
 - `--mac-random`: MAC aleatoria durante el scan (opt-in; cambia la MAC).
 - `--max-hosts`: tope de objetivos (default 1024; el prefijo se capa a /24).
-- `--timeout`: espera del scan.
+- `--timeout`: espera por tanda del scan.
 - En GHOST el comando se rechaza con mensaje para usar shadow.
 - No corre captura pasiva en paralelo.
 
 Salida esperada al final:
 
 ```text
-[sweep-active] prefijo=192.168.101.0/24 emitidos=... respondieron=... registrados=...
+[sweep-active] perfil=ghost-arp prefijo=192.168.101.0/24 emitidos=... respondieron=... registrados=...
+emision: arp
 ```
+
+Con `--arp-rate 0` la última línea dice `emision: burst`.
 
 Cada respuesta ARP se guarda en `hosts` con MAC, vendor y rol. El gateway se
 marca por ruta default. No incluye mDNS/SSDP/SNMP/HTTP; esos probes son otro

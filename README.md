@@ -151,7 +151,7 @@ export, crack, hosts, creds-list e informe. Las acciones que necesitan root usan
     # ARP scan activo del prefijo local (emite; requiere SHADOW/OPERATOR)
     sudo .venv/bin/python -m redosint sweep --active --vantage-type wire \
       --iface enp6s0 --profile shadow --timeout 2 --max-hosts 1024 \
-      --arp-rate 1 --skip-gateway --mac-random
+      --arp-rate 5 --skip-gateway --mac-random
 
     # barrido pasivo 15 min, ambos vantages (wire eth0 + monitor mon0)
     sudo .venv/bin/python -m redosint sweep --iface eth0 --mon mon0 \
@@ -347,7 +347,7 @@ nueva, hacé backup del archivo.
 Cubren flags, migraciones (incluida la ventana de crash y concurrencia), dedupe,
 cifrado, NTLM Type 2/3, muestreo de prefijos, reporte, EAP, canal/frecuencia,
 probe response, mDNS/ARP, perfiles GHOST/SHADOW y construcción de paquetes
-LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 362 tests.
+LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 376 tests.
 
 ## OPSEC
 
@@ -388,7 +388,7 @@ LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 362 tests.
 - `sweep`/`sniff-lan` son pasivos: en un switch solo ven broadcast/multicast.
 - `red` y el inicio de `sweep` muestran interfaz, MAC, IPv4/IPv6, prefijo, gateway, alcance y seguridad de enlace.
 - `sweep`/`sniff-lan` son pasivos: en un switch solo ven broadcast/multicast.
-- `sweep --active` emite ARP sobre el prefijo local (capado a /24), requiere SHADOW/OPERATOR y no corre captura pasiva en paralelo. `--arp-rate` baja el ritmo, `--skip-gateway` omite el router y `--mac-random` cambia la MAC durante el scan.
+- `sweep --active` emite ARP sobre el prefijo local (capado a /24). Si se omite `--profile` usa `ghost-arp`; `--profile ghost` explícito se rechaza. `--arp-rate` (default 5/s; 0 = burst) baja el ritmo, `--skip-gateway` omite el router por default (`--include-gateway` lo fuerza) y `--mac-random` cambia la MAC durante el scan. No corre captura pasiva en paralelo.
 - `lan_passive` carga la caché de vecinos (ARP/ND) al arrancar, sin emitir; IPv6 link-local sólo enriquece por MAC, no crea filas IPv6.
 - Para nodos silenciosos en tu LAN hace falta espejo/SPAN o un escaneo activo
   autorizado, que no ejecuta GHOST.

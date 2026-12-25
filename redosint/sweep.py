@@ -7,6 +7,7 @@ import ipaddress
 import json
 import logging
 import os
+import random
 import re
 import threading
 import time
@@ -22,7 +23,7 @@ DEFAULT_SECONDS = 120
 DEFAULT_INTERVAL = 10
 DEFAULT_ARP_TIMEOUT = 2.0
 DEFAULT_MAX_HOSTS = 1024
-DEFAULT_ARP_RATE = 1.0
+DEFAULT_ARP_RATE = 5.0
 LIVE_ROWS = 8
 
 ROLE_SCORE = {"gateway": 20, "cpe": 15, "ap": 12, "nas": 6, "printer": 3,
@@ -153,11 +154,25 @@ def _arp_scan(cfg, c, profile, timeout, max_hosts, arp_rate=DEFAULT_ARP_RATE,
         lan_passive._host(c, gw)
         lan_passive._role(c, gw, "gateway", "route")
     pkts = [Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=ip) for ip in targets]
-    scan_timeout = max(float(timeout),
-                       float(timeout) + len(pkts) / float(arp_rate))
-    answered, _unanswered = netguard.srp(
-        pkts, iface=cfg.iface, profile=profile, timeout=scan_timeout,
-        verbose=0, rate=arp_rate, jitter=0.5)
+    rate = float(arp_rate)
+    emission = "burst" if rate == 0 else "arp"
+    answered = []
+    if rate == 0:
+        ans, _unanswered = netguard.srp(
+            pkts, iface=cfg.iface, profile=profile, timeout=float(timeout),
+            verbose=0)
+        answered.extend(ans)
+    else:
+        batch_size = max(1, int(rate))
+        delay = batch_size / rate
+        base_timeout = max(0.5, min(float(timeout), delay))
+        for i in range(0, len(pkts), batch_size):
+            batch = pkts[i:i + batch_size]
+            batch_timeout = base_timeout * random.uniform(0.75, 1.25)
+            ans, _unanswered = netguard.srp(
+                batch, iface=cfg.iface, profile=profile,
+                timeout=batch_timeout, verbose=0)
+            answered.extend(ans)
     seen = set()
     registered = 0
     for _sent, recv in answered:
@@ -182,7 +197,8 @@ def _arp_scan(cfg, c, profile, timeout, max_hosts, arp_rate=DEFAULT_ARP_RATE,
         registered += 1
     c.commit()
     return {"prefix": str(net), "emitted": len(pkts),
-            "answered": len(answered), "registered": registered}
+            "answered": len(answered), "registered": registered,
+            "emission": emission}
 
 
 def _run_active(cfg, p, patterns, provider_rx, roles, enrich, timeout, max_hosts,
@@ -207,9 +223,10 @@ def _run_active(cfg, p, patterns, provider_rx, roles, enrich, timeout, max_hosts
         c.execute("UPDATE runs SET meta=? WHERE id=?", (json.dumps(meta), run_id))
         c.commit()
         print(f"[sweep] perfil={p.value} vantage=wire iface={cfg.iface} active")
-        print(f"[sweep-active] prefijo={result['prefix']} "
+        print(f"[sweep-active] perfil={p.value} prefijo={result['prefix']} "
               f"emitidos={result['emitted']} respondieron={result['answered']} "
               f"registrados={result['registered']}")
+        print(f"emision: {result['emission']}")
         nodes = collect(c, patterns, provider_rx, roles, enrich)
         candidates = [n for n in nodes if n["candidate"]]
         print(f"\n[sweep] {len(nodes)} nodos, {len(candidates)} candidatos")
@@ -375,11 +392,11 @@ def run(cfg, seconds=DEFAULT_SECONDS, matches=(), providers=(),
             raise SystemExit("[error] sweep --active requiere --vantage-type wire "
                              "y una --iface cableada")
         if not p.can_tx:
-            raise SystemExit("[error] sweep --active emite ARP; usa --profile shadow u operator")
+            raise SystemExit("[error] sweep --active emite ARP; usa --profile ghost-arp")
         if int(max_hosts) < 1:
             raise SystemExit("[error] --max-hosts debe ser >= 1")
-        if float(arp_rate) <= 0:
-            raise SystemExit("[error] --arp-rate debe ser > 0")
+        if float(arp_rate) < 0:
+            raise SystemExit("[error] --arp-rate no puede ser negativo")
 
     patterns = [re.compile(m, re.I) for m in matches]
     provider_rx = [re.compile(p, re.I) for p in providers]

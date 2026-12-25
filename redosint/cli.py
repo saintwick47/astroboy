@@ -202,7 +202,7 @@ def build_parser():
     s.add_argument("--channels", default="1-13")
     s.add_argument("--vantage-type", choices=("auto", "air", "wire", "both"),
                    default="wire")
-    s.add_argument("--profile", choices=("ghost", "shadow", "operator"), default=None)
+    s.add_argument("--profile", choices=("ghost", "ghost-arp", "shadow", "operator"), default=None)
     s.add_argument("--seconds", type=int, default=120)
     s.add_argument("--interval", type=int, default=10,
                    help="segundos entre volcados parciales")
@@ -212,10 +212,13 @@ def build_parser():
                    help="timeout del ARP scan en segundos (default 2)")
     s.add_argument("--max-hosts", type=int, default=1024,
                    help="máximo de hosts ARP a sondear (default 1024)")
-    s.add_argument("--arp-rate", type=float, default=1.0,
-                   help="ARP por segundo en modo activo (default 1)")
+    s.add_argument("--arp-rate", type=float, default=5.0,
+                   help="ARP por segundo en modo activo (default 5; 0 = burst; "
+                        "el piso de 0.5 s limita el techo a ~40/s)")
     s.add_argument("--skip-gateway", action=argparse.BooleanOptionalAction,
                    default=True, help="no sondear el gateway por ARP (default)")
+    s.add_argument("--include-gateway", action="store_false", dest="skip_gateway",
+                   help="incluir el gateway en el ARP scan")
     s.add_argument("--mac-random", action="store_true",
                    help="MAC aleatoria durante el ARP scan SHADOW")
     s.add_argument("--role", action="append", default=[],
@@ -711,6 +714,8 @@ def _main(argv=None):
             _warn_virtual(cfg.iface)
             if cfg.iface == a.wifi_iface:
                 print("[ghost] aviso: iface wire == wifi-iface; el LAN puede quedar ciego en air")
+        if a.active and a.profile is None:
+            cfg.profile = "ghost-arp"
         return sweep.run(cfg, seconds=a.seconds, matches=a.match,
                          providers=a.provider, as_json=a.json,
                          wifi_iface=a.wifi_iface, roles=a.role,
