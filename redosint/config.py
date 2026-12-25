@@ -20,12 +20,12 @@ UA_POOL = (
 class Cfg:
     db: str = os.path.join(DATA, "redosint.db")
     out: str = OUT
-    iface: str = "wlan0"
+    iface: str = "enp6s0"
     mon: str = "mon0"
     no_local_tx: bool = False
     no_third_party: bool = False
     profile: str = "ghost"
-    vantage_type: str = "air"
+    vantage_type: str = "wire"
     dwell_min: float = 0.35
     dwell_max: float = 0.90
     channels: list = field(default_factory=lambda: list(range(1, 14)))

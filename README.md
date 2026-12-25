@@ -16,6 +16,7 @@ Con el venv activado:
     python -m redosint
 
 Abre la ventana y desde ahí elegís qué hacer. No hace falta recordar subcomandos.
+Para el paso a paso completo ver [MANUAL.md](MANUAL.md).
 
 ## Capas
 

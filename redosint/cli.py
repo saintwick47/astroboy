@@ -201,9 +201,9 @@ def build_parser():
     s.add_argument("--db")
     s.add_argument("--channels", default="1-13")
     s.add_argument("--vantage-type", choices=("auto", "air", "wire", "both"),
-                   default="auto")
+                   default="wire")
     s.add_argument("--profile", choices=("ghost", "shadow", "operator"), default=None)
-    s.add_argument("--seconds", type=int, default=900)
+    s.add_argument("--seconds", type=int, default=120)
     s.add_argument("--interval", type=int, default=10,
                    help="segundos entre volcados parciales")
     s.add_argument("--active", action="store_true",

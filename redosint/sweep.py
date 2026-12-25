@@ -18,7 +18,7 @@ from .util import run as util_run
 
 log = logging.getLogger("redosint.sweep")
 
-DEFAULT_SECONDS = 900
+DEFAULT_SECONDS = 120
 DEFAULT_INTERVAL = 10
 DEFAULT_ARP_TIMEOUT = 2.0
 DEFAULT_MAX_HOSTS = 1024

@@ -50,7 +50,7 @@ class TestCli(unittest.TestCase):
         p = build_parser()
         c = _cfg(p.parse_args(["sniff-all"]))
         self.assertEqual(c.profile, "ghost")
-        self.assertEqual(c.vantage_type, "air")
+        self.assertEqual(c.vantage_type, "wire")
         c = _cfg(p.parse_args(["sniff-all", "--profile", "shadow", "--vantage-type", "wire"]))
         self.assertEqual(c.profile, "shadow")
         self.assertEqual(c.vantage_type, "wire")
