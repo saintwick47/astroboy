@@ -18,7 +18,7 @@ import threading
 import time
 
 from . import util
-from .profile import Profile, validate
+from .profile import Layer, Profile, validate
 
 log = logging.getLogger("redosint.netguard")
 
@@ -44,11 +44,45 @@ class GhostDegraded(RuntimeError):
     """No se pudo garantizar cero emision (wpa_supplicant, root, MAC, txpower)."""
 
 
+def _packet_layers(pkt):
+    """Capas de emision derivadas del paquete, nunca de un parametro del llamador."""
+    from scapy.layers.inet import ICMP, TCP, UDP
+    from scapy.layers.l2 import ARP
+    try:
+        layers = set()
+        if pkt.haslayer(ARP):
+            layers.add(Layer.ARP)
+        for layer in pkt.layers():
+            name = getattr(layer, "__name__", type(layer).__name__)
+            if name.startswith("ICMPv6ND_"):
+                layers.add(Layer.ND)
+        if pkt.haslayer(ICMP):
+            layers.add(Layer.ICMP)
+        if pkt.haslayer(TCP):
+            layers.add(Layer.TCP)
+        if pkt.haslayer(UDP):
+            layers.add(Layer.UDP)
+        if not layers and list(pkt.layers()):
+            layers.add(Layer.OTHER)
+        return layers
+    except Exception:
+        return set()
+
+
+def _check_layers(profile, pkt):
+    if not profile.can_tx:
+        raise GhostViolation(f"perfil {profile.value}: emision prohibida")
+    packets = pkt if isinstance(pkt, (list, tuple)) else [pkt]
+    for packet in packets:
+        layers = _packet_layers(packet)
+        if not layers or not all(profile.allows(layer) for layer in layers):
+            raise GhostViolation(f"perfil {profile.value}: emision prohibida")
+
+
 def tx(pkt, iface=None, profile="ghost", l2=True, verbose=0):
     """Unica salida al aire. Lanza GhostViolation si el perfil no permite TX."""
     p = Profile.parse(profile)
-    if not p.can_tx:
-        raise GhostViolation(f"perfil {p.value}: emision prohibida")
+    _check_layers(p, pkt)
     if l2:
         from scapy.all import sendp
         return sendp(pkt, iface=iface, verbose=verbose)
@@ -60,8 +94,7 @@ def srp(pkt, iface=None, profile="ghost", timeout=2, verbose=0,
         rate=None, jitter=0.0):
     """Emision L2 controlada para ARP scan. Respeta el gate de perfil."""
     p = Profile.parse(profile)
-    if not p.can_tx:
-        raise GhostViolation(f"perfil {p.value}: emision prohibida")
+    _check_layers(p, pkt)
     from scapy.all import srp as _srp
     if rate is None:
         return _srp(pkt, iface=iface, timeout=timeout, verbose=verbose)

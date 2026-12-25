@@ -3,14 +3,39 @@
 from enum import Enum
 
 
+class Layer(str, Enum):
+    ARP = "arp"
+    ND = "nd"
+    TCP = "tcp"
+    UDP = "udp"
+    ICMP = "icmp"
+    OTHER = "other"
+
+
+PERMITS = {
+    "ghost": set(),
+    "ghost-arp": {Layer.ARP, Layer.ND},
+    "shadow": {Layer.ARP, Layer.ND, Layer.TCP, Layer.UDP, Layer.ICMP, Layer.OTHER},
+    "operator": {Layer.ARP, Layer.ND, Layer.TCP, Layer.UDP, Layer.ICMP, Layer.OTHER},
+}
+
+
 class Profile(str, Enum):
     GHOST = "ghost"
+    GHOST_ARP = "ghost-arp"
     SHADOW = "shadow"
     OPERATOR = "operator"
 
     @property
     def can_tx(self):
-        return self in (Profile.SHADOW, Profile.OPERATOR)
+        return bool(PERMITS[self.value])
+
+    def allows(self, layer):
+        try:
+            layer = Layer(layer)
+        except ValueError:
+            return False
+        return layer in PERMITS[self.value]
 
     @classmethod
     def parse(cls, value):
@@ -21,7 +46,9 @@ class Profile(str, Enum):
         try:
             return cls(str(value).lower())
         except ValueError as exc:
-            raise ValueError(f"perfil invalido: {value!r} (ghost|shadow|operator)") from exc
+            raise ValueError(
+                f"perfil invalido: {value!r} (ghost|ghost-arp|shadow|operator)"
+            ) from exc
 
 
 VANTAGES = ("air", "wire")

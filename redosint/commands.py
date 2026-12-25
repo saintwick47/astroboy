@@ -8,7 +8,7 @@ import sys
 from dataclasses import dataclass
 
 from .config import BASE
-from .profile import validate
+from .profile import Layer, Profile, validate
 
 EVIDENCE_FLAGS = {"creds": "--creds", "host": "--host"}
 
@@ -120,7 +120,7 @@ def _build(action, st, python=None):
         return [python, "-m", "redosint", action] + _common(st) + _db(st)
 
     if action == "poison":
-        if st.profile == "ghost":
+        if not Profile.parse(st.profile).allows(Layer.UDP):
             raise ValueError("poison emite; cambiá el perfil a shadow u operator")
         return [python, "-m", "redosint", "poison", "--iface", st.iface,
                 "--profile", st.profile, "--vantage-type", st.vantage] + _db(st)
@@ -185,7 +185,7 @@ def _build(action, st, python=None):
         return [python, "-m", "redosint", "evidence", flag, ident] + _db(st)
 
     if action == "auditar":
-        if st.profile == "ghost":
+        if not Profile.parse(st.profile).allows(Layer.TCP):
             raise ValueError("auditar emite HTTP; cambiá el perfil a shadow u operator")
         args = [python, "-m", "redosint", "auditar", "--profile", st.profile]
         if st.max_items:
@@ -193,7 +193,7 @@ def _build(action, st, python=None):
         return args + _db(st)
 
     if action == "rdap":
-        if st.profile == "ghost":
+        if not Profile.parse(st.profile).allows(Layer.TCP):
             raise ValueError("rdap consulta HTTP; cambiá el perfil a shadow u operator")
         args = [python, "-m", "redosint", "rdap", "--profile", st.profile]
         if st.max_items:
@@ -203,7 +203,7 @@ def _build(action, st, python=None):
         return args + _db(st)
 
     if action == "cpe":
-        if st.profile == "ghost":
+        if not Profile.parse(st.profile).allows(Layer.TCP):
             raise ValueError("la auditoría CPE emite HTTP; cambiá el perfil a shadow u operator")
         args = [python, "-m", "redosint", "cpe", "--profile", st.profile]
         if st.creds_host.strip():

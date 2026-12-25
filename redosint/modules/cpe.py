@@ -16,7 +16,7 @@ from requests.packages.urllib3.exceptions import InsecureRequestWarning
 
 from .. import db
 from ..config import UA_POOL
-from ..profile import Profile
+from ..profile import Layer, Profile
 from .creds import _save
 
 # filterwarnings y no simplefilter: simplefilter borra los filtros ya puestos.
@@ -114,7 +114,7 @@ def _local_ip(value):
 
 def run(cfg, host=None, try_defaults=False):
     profile = Profile.parse(cfg.profile)
-    if not profile.can_tx:
+    if not profile.allows(Layer.TCP):
         raise SystemExit("[error] cpe emite HTTP; usa --profile shadow u operator")
     if host and not _local_ip(host):
         raise SystemExit("[error] cpe solo acepta IP privadas/locales autorizadas")

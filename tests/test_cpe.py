@@ -24,6 +24,13 @@ class TestCpe(unittest.TestCase):
         self.assertEqual(url, "http://192.168.1.1/")
         self.assertEqual(get.call_count, 1)
 
+    def test_ghost_arp_rechaza_http(self):
+        tmp = tempfile.mkdtemp()
+        path = os.path.join(tmp, "c.db")
+        cfg = Cfg(db=path, profile="ghost-arp")
+        with self.assertRaises(SystemExit):
+            cpe.run(cfg, host="192.168.1.1")
+
     def test_run_no_prueba_defaults_por_defecto(self):
         tmp = tempfile.mkdtemp()
         path = os.path.join(tmp, "c.db")

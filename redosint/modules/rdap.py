@@ -10,7 +10,7 @@ import logging
 import time
 
 from .. import db
-from ..profile import Profile
+from ..profile import Layer, Profile
 from . import osint
 
 log = logging.getLogger("redosint.modules.rdap")
@@ -30,7 +30,7 @@ def puntaje(rol, creds):
 
 def gate(cfg):
     profile = Profile.parse(cfg.profile)
-    if not profile.can_tx:
+    if not profile.allows(Layer.TCP):
         raise SystemExit("[error] RDAP consulta HTTP; usa --profile shadow u operator")
     return profile
 

@@ -3,19 +3,35 @@
 import unittest
 from unittest import mock
 
+from scapy.layers.inet import ICMP, IP, TCP, UDP
+from scapy.layers.inet6 import ICMPv6ND_NS, IPv6
+from scapy.layers.l2 import ARP, Ether
+from scapy.packet import Raw
+
 from redosint import netguard, profile
+from redosint.profile import Layer
 
 
 class TestProfile(unittest.TestCase):
     def test_default_ghost(self):
         self.assertEqual(profile.DEFAULT_PROFILE, profile.Profile.GHOST)
         self.assertFalse(profile.Profile.GHOST.can_tx)
+        self.assertTrue(profile.Profile.GHOST_ARP.can_tx)
         self.assertTrue(profile.Profile.SHADOW.can_tx)
         self.assertTrue(profile.Profile.OPERATOR.can_tx)
+        self.assertTrue(profile.Profile.GHOST_ARP.allows(Layer.ARP))
+        self.assertTrue(profile.Profile.GHOST_ARP.allows(Layer.ND))
+        self.assertFalse(profile.Profile.GHOST_ARP.allows(Layer.TCP))
+        self.assertFalse(profile.Profile.GHOST_ARP.allows(Layer.UDP))
+        self.assertFalse(profile.Profile.GHOST_ARP.allows(Layer.ICMP))
+        self.assertFalse(profile.Profile.GHOST_ARP.allows(Layer.OTHER))
+        self.assertTrue(profile.Profile.SHADOW.allows(Layer.ICMP))
+        self.assertTrue(profile.Profile.SHADOW.allows(Layer.OTHER))
 
     def test_parse(self):
         self.assertEqual(profile.Profile.parse("GHOST"), profile.Profile.GHOST)
         self.assertEqual(profile.Profile.parse(profile.Profile.SHADOW), profile.Profile.SHADOW)
+        self.assertEqual(profile.Profile.parse("ghost-arp"), profile.Profile.GHOST_ARP)
         self.assertEqual(profile.Profile.parse(None), profile.DEFAULT_PROFILE)
         with self.assertRaises(ValueError):
             profile.Profile.parse("nope")
@@ -29,35 +45,74 @@ class TestProfile(unittest.TestCase):
 class TestNetguardTx(unittest.TestCase):
     def test_ghost_no_emite(self):
         with self.assertRaises(netguard.GhostViolation):
-            netguard.tx(object(), iface="wlan0", profile="ghost")
+            netguard.tx(Ether() / ARP(), iface="wlan0", profile="ghost")
 
     def test_shadow_emite_por_sendp(self):
         with mock.patch("scapy.all.sendp") as sendp:
-            netguard.tx(object(), iface="wlan0", profile="shadow")
+            netguard.tx(Ether() / ARP(), iface="wlan0", profile="shadow")
         self.assertEqual(sendp.call_count, 1)
 
     def test_operator_emite(self):
         with mock.patch("scapy.all.sendp") as sendp:
-            netguard.tx(object(), iface="wlan0", profile="operator")
+            netguard.tx(Ether() / ARP(), iface="wlan0", profile="operator")
         self.assertEqual(sendp.call_count, 1)
+
+    def test_ghost_arp_emite_arp(self):
+        with mock.patch("scapy.all.sendp") as sendp:
+            netguard.tx(Ether() / ARP(), iface="wlan0", profile="ghost-arp")
+        self.assertEqual(sendp.call_count, 1)
+
+    def test_ghost_arp_emite_nd(self):
+        with mock.patch("scapy.all.sendp") as sendp:
+            netguard.tx(IPv6() / ICMPv6ND_NS(), iface="wlan0",
+                        profile="ghost-arp")
+        self.assertEqual(sendp.call_count, 1)
+
+    def test_ghost_arp_rechaza_tcp(self):
+        with self.assertRaises(netguard.GhostViolation):
+            netguard.tx(IP() / TCP(), iface="wlan0", profile="ghost-arp")
+
+    def test_ghost_arp_rechaza_icmp_y_l2(self):
+        for pkt in (IP() / ICMP(), Ether() / Raw(b"x")):
+            with self.assertRaises(netguard.GhostViolation):
+                netguard.tx(pkt, iface="wlan0", profile="ghost-arp")
+
+    def test_shadow_permite_icmp_y_l2(self):
+        with mock.patch("scapy.all.sendp") as sendp:
+            netguard.tx(IP() / ICMP(), iface="wlan0", profile="shadow")
+            netguard.tx(Ether() / Raw(b"x"), iface="wlan0", profile="shadow")
+        self.assertEqual(sendp.call_count, 2)
+
+    def test_ghost_arp_rechaza_udp(self):
+        with self.assertRaises(netguard.GhostViolation):
+            netguard.tx(IP() / UDP(), iface="wlan0", profile="ghost-arp")
+
+    def test_ghost_arp_nd_por_srp(self):
+        with mock.patch("scapy.all.srp") as srp:
+            netguard.srp(Ether() / ARP(), iface="eth0", profile="ghost-arp")
+        srp.assert_called_once()
 
     def test_srp_ghost_no_emite(self):
         with self.assertRaises(netguard.GhostViolation):
-            netguard.srp(object(), iface="eth0", profile="ghost")
+            netguard.srp(Ether() / ARP(), iface="eth0", profile="ghost")
 
     def test_srp_shadow_emite(self):
         with mock.patch("scapy.all.srp") as srp:
-            netguard.srp(object(), iface="eth0", profile="shadow",
+            netguard.srp(Ether() / ARP(), iface="eth0", profile="shadow",
                          timeout=1, verbose=0)
         srp.assert_called_once()
         self.assertEqual(srp.call_args.kwargs["iface"], "eth0")
         self.assertEqual(srp.call_args.kwargs["timeout"], 1)
 
+    def test_srp_ghost_arp_rechaza_tcp(self):
+        with self.assertRaises(netguard.GhostViolation):
+            netguard.srp(Ether() / IP() / TCP(), iface="eth0", profile="ghost-arp")
+
     def test_srp_rate_espacia_envios(self):
         with mock.patch("scapy.all.srp") as srp, \
              mock.patch("redosint.netguard.time.sleep") as sleep:
-            netguard.srp([object(), object()], iface="eth0", profile="shadow",
-                         rate=2, jitter=0)
+            netguard.srp([Ether() / ARP(), Ether() / ARP()], iface="eth0",
+                         profile="shadow", rate=2, jitter=0)
             packets = list(srp.call_args.args[0])
         self.assertEqual(len(packets), 2)
         self.assertEqual(sleep.call_count, 2)

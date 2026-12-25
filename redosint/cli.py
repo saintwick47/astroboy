@@ -627,8 +627,8 @@ def _main(argv=None):
             c = db.conn(cfg.db)
             print(f"[auditar] {objetivos.reintentar(c)} objetivos reencolados")
             return
-        from .profile import Profile
-        if not Profile.parse(cfg.profile).can_tx:
+        from .profile import Layer, Profile
+        if not Profile.parse(cfg.profile).allows(Layer.TCP):
             raise SystemExit("[error] auditar emite HTTP; usa --profile shadow u operator")
         from .modules import cpe
         c = db.conn(cfg.db)

@@ -26,6 +26,12 @@ class TestContratoDeEmision(unittest.TestCase):
             with self.assertRaises(ValueError, msg=action):
                 commands.build_command(action, st)
 
+    def test_ghost_arp_rechaza_acciones_http_y_poison(self):
+        st = commands.GuiState(profile="ghost-arp")
+        for action in ("poison", "cpe", "rdap", "auditar"):
+            with self.assertRaises(ValueError, msg=action):
+                commands.build_command(action, st)
+
     def test_shadow_las_permite(self):
         st = commands.GuiState(profile="shadow")
         for action in ("poison", "cpe", "rdap", "auditar"):
