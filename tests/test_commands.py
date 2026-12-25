@@ -24,6 +24,24 @@ class TestCommands(unittest.TestCase):
         self.assertIn("ghost", cmd)
         self.assertIn("--db", cmd)
 
+    def test_sweep_activo_ghost_arp(self):
+        st = self._st(profile="ghost-arp", active=True, arp_rate="5",
+                      include_gateway=True, mac_random=True)
+        cmd = commands.build_command("sweep", st, python="py")
+        self.assertIn("--active", cmd)
+        self.assertIn("--profile", cmd)
+        self.assertIn("ghost-arp", cmd)
+        self.assertIn("--arp-rate", cmd)
+        self.assertIn("5", cmd)
+        self.assertIn("--include-gateway", cmd)
+        self.assertIn("--mac-random", cmd)
+        build_parser().parse_args(cmd[3:])
+
+    def test_sweep_pasivo_no_lleva_active(self):
+        cmd = commands.build_command("sweep", self._st(), python="py")
+        self.assertNotIn("--active", cmd)
+        self.assertIn("ghost", cmd)
+
     def test_poison_ghost_falla(self):
         with self.assertRaises(ValueError):
             commands.build_command("poison", self._st(profile="ghost"))

@@ -76,8 +76,14 @@ Contexto de la interfaz sin escanear:
 4. Al terminar, mirar la pestaña **Nodos** (o apretar **Refrescar**).
 5. **Detener** corta una corrida en curso. Si Segundos es `0`, el barrido usa
    900 s.
+6. Para ARP scan activo: marcar **ARP scan activo (--active)**, ajustar
+   **ARP rate (pps)** (default 5; `0` = burst), y opcionalmente **Incluir
+   gateway** / **MAC aleatoria**. El barrido activo no usa Segundos.
 
-El botón **Barrido** de la ventana es siempre **pasivo** (no tiene `--active`).
+El botón **Barrido** es **pasivo por defecto**. Si marcás **ARP scan activo
+(--active)** en Configuración, el perfil pasa a `ghost-arp` y el comando lleva
+`--active`; podés ajustar **ARP rate (pps)**, **Incluir gateway** y **MAC
+aleatoria**. Un perfil `ghost` explícito con activo es rechazado por el CLI.
 
 ## 5. Leer el resultado
 

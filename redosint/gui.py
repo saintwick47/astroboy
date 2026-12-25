@@ -80,6 +80,10 @@ class App:
         self.wifi_iface = tk.StringVar(value="wlan0")
         self.sweep_vantage = tk.StringVar(value="wire")
         self.sweep_interval = tk.StringVar(value="10")
+        self.active = tk.BooleanVar(value=False)
+        self.arp_rate = tk.StringVar(value="5")
+        self.include_gateway = tk.BooleanVar(value=False)
+        self.mac_random = tk.BooleanVar(value=False)
         self.matches = tk.StringVar()
         self.providers = tk.StringVar()
         self.roles = tk.StringVar()
@@ -110,7 +114,7 @@ class App:
 
         ttk.Label(cfg, text="Perfil").grid(row=0, column=0, sticky="w", padx=6, pady=3)
         prof = ttk.Combobox(cfg, textvariable=self.profile, state="readonly",
-                            values=("ghost", "shadow", "operator"), width=14)
+                            values=("ghost", "ghost-arp", "shadow", "operator"), width=14)
         prof.grid(row=0, column=1, sticky="we", padx=6, pady=3)
         prof.bind("<<ComboboxSelected>>", self._update_poison)
 
@@ -176,8 +180,20 @@ class App:
         ttk.Entry(cfg, textvariable=self.wordlist).grid(
             row=9, column=1, columnspan=3, sticky="we", padx=6, pady=3)
 
+        ttk.Checkbutton(cfg, text="ARP scan activo (--active)",
+                        variable=self.active, command=self._on_active).grid(
+                            row=10, column=0, columnspan=2, sticky="w", padx=6, pady=3)
+        ttk.Label(cfg, text="ARP rate (pps)").grid(row=10, column=2, sticky="w", padx=6, pady=3)
+        ttk.Entry(cfg, textvariable=self.arp_rate, width=8).grid(
+            row=10, column=3, sticky="we", padx=6, pady=3)
+        ttk.Checkbutton(cfg, text="Incluir gateway",
+                        variable=self.include_gateway).grid(
+                            row=11, column=0, columnspan=2, sticky="w", padx=6, pady=3)
+        ttk.Checkbutton(cfg, text="MAC aleatoria",
+                        variable=self.mac_random).grid(
+                            row=11, column=2, columnspan=2, sticky="w", padx=6, pady=3)
         ttk.Label(cfg, textvariable=self.preview, foreground="#8ad6ff").grid(
-            row=10, column=0, columnspan=4, sticky="w", padx=6, pady=(2, 6))
+            row=12, column=0, columnspan=4, sticky="w", padx=6, pady=(2, 6))
 
         for i in range(5):
             acts.columnconfigure(i, weight=1)
@@ -382,6 +398,10 @@ class App:
             wifi_iface=self.wifi_iface.get().strip() or "wlan0",
             sweep_vantage=self.sweep_vantage.get(),
             sweep_interval=interval,
+            active=bool(self.active.get()),
+            arp_rate=self.arp_rate.get().strip() or "5",
+            include_gateway=bool(self.include_gateway.get()),
+            mac_random=bool(self.mac_random.get()),
             matches=self.matches.get(), providers=self.providers.get(),
             roles=self.roles.get(), creds_host=self.creds_host.get().strip(),
             as_json=bool(self.as_json.get()), run_id=self.run_id.get().strip(),
@@ -486,6 +506,14 @@ class App:
         self.run_action("evidence")
 
     # ---------------------------------------------------------------- acciones
+    def _on_active(self):
+        if self.active.get() and self.profile.get() == "ghost":
+            self.profile.set("ghost-arp")
+            self._update_poison()
+        elif not self.active.get() and self.profile.get() == "ghost-arp":
+            self.profile.set("ghost")
+            self._update_poison()
+
     def _update_poison(self, *_):
         btn = self.buttons["poison"][0]
         btn.configure(state="normal" if self.profile.get() != "ghost" else "disabled")

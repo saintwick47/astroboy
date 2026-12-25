@@ -387,6 +387,7 @@ LLMNR/NBNS, barrido, EAPOL y MSCHAPv2, export/crack. Son 376 tests.
 
 - `sweep`/`sniff-lan` son pasivos: en un switch solo ven broadcast/multicast.
 - `red` y el inicio de `sweep` muestran interfaz, MAC, IPv4/IPv6, prefijo, gateway, alcance y seguridad de enlace.
+- En la GUI, **Configuración → ARP scan activo** habilita `--active` y cambia el perfil a `ghost-arp`; también expone `--arp-rate`, `--include-gateway` y `--mac-random`.
 - `sweep`/`sniff-lan` son pasivos: en un switch solo ven broadcast/multicast.
 - `sweep --active` emite ARP sobre el prefijo local (capado a /24). Si se omite `--profile` usa `ghost-arp`; `--profile ghost` explícito se rechaza. `--arp-rate` (default 5/s; 0 = burst) baja el ritmo, `--skip-gateway` omite el router por default (`--include-gateway` lo fuerza) y `--mac-random` cambia la MAC durante el scan. No corre captura pasiva en paralelo.
 - `lan_passive` carga la caché de vecinos (ARP/ND) al arrancar, sin emitir; IPv6 link-local sólo enriquece por MAC, no crea filas IPv6.

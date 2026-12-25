@@ -55,6 +55,10 @@ class GuiState:
     wifi_iface: str = "wlan0"
     sweep_vantage: str = "auto"
     sweep_interval: int = 10
+    active: bool = False
+    arp_rate: str = "5"
+    include_gateway: bool = False
+    mac_random: bool = False
     matches: str = ""
     providers: str = ""
     roles: str = ""
@@ -144,6 +148,14 @@ def _build(action, st, python=None):
                 "--profile", st.profile,
                 "--interval", str(max(2, st.sweep_interval or 10)),
                 "--seconds", str(st.seconds or 900)]
+        if st.active:
+            args.append("--active")
+            if str(st.arp_rate).strip():
+                args += ["--arp-rate", str(st.arp_rate).strip()]
+            if st.include_gateway:
+                args.append("--include-gateway")
+            if st.mac_random:
+                args.append("--mac-random")
         for match in _split(st.matches):
             args += ["--match", match]
         for provider in _split(st.providers):
