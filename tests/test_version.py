@@ -3,7 +3,7 @@
 import contextlib
 import io
 import os
-import tomllib
+import re
 import unittest
 
 import redosint
@@ -22,9 +22,11 @@ class TestVersion(unittest.TestCase):
 
     def test_pyproject_coincide(self):
         raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(raiz, "pyproject.toml"), "rb") as fh:
-            datos = tomllib.load(fh)
-        self.assertEqual(datos["project"]["version"], redosint.__version__)
+        with open(os.path.join(raiz, "pyproject.toml"), encoding="utf-8") as fh:
+            texto = fh.read()
+        m = re.search(r'^version = "([^"]+)"', texto, re.MULTILINE)
+        self.assertIsNotNone(m)
+        self.assertEqual(m.group(1), redosint.__version__)
 
 
 if __name__ == "__main__":
